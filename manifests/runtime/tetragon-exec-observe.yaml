@@ -1,0 +1,10 @@
+# Observation-only policy: emits execve events; it does not block processes.
+# Apply only after the Tetragon DaemonSet and CRD are ready.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: research-exec-observe
+spec:
+  kprobes:
+    - call: "sys_execve"
+      syscall: true
