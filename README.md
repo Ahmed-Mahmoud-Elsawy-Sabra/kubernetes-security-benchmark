@@ -136,8 +136,8 @@ A run is **invalid** (not an outlier) if any gate G1–G6 fails; every invalid r
 
 | Phase | Content | State |
 | --- | --- | --- |
-| **1. Research redesign** | Title, RQs, hypotheses, estimands, related work, research design (`docs/research-design.md`), experimental protocol (`docs/experimental-protocol.md`), pre-registration v0, `matrix.yaml` | **In progress** |
-| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | Planned |
+| **1. Research redesign** | Title, RQs, hypotheses, estimands, research design (`docs/research-design.md`), experimental protocol (`docs/experimental-protocol.md`), pre-registration v0, `matrix.yaml` | **Done** (published; related work and threats-to-validity documents still planned) |
+| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | **In progress** (P2.1 core harness in `bench/` with offline tests; cluster runner, manifests and runtime configuration next) |
 | **3. Pilot experiments** | 3–5 blocks; calibration of `QPS_inter`, `QPS_intra`, `C_inter`, `C_intra`, `R_ref`, sweep levels, window lengths; estimate interaction variance | Planned |
 | **4. Pre-registration v1 & full experiments** | Freeze SESOI and sample size from pilot; confirmatory randomized blocks; archive raw data | Planned |
 | **5. Analysis & publication** | Statistical analysis, figures, paper, Zenodo artifact | Planned |
@@ -155,18 +155,21 @@ kubernetes-security-benchmark/
 │   ├── preregistration.md             # v0 (pilot phase); frozen v1 before confirmatory runs
 │   ├── related-work.md                # planned
 │   ├── experimental-protocol.md       # experimental protocol (how, step by step)
+│   ├── migration-plan.md              # consistency review, legacy migration decisions, Phase 2 plan
 │   ├── threats-to-validity.md         # planned
 │   └── deviations.md                  # planned
 ├── experiments/
 │   ├── matrix.yaml                    # single source of truth for cases
 │   ├── workloads.yaml                 # planned
 │   └── profiles.yaml                  # planned
+├── bench/                             # orchestrator core: matrix, design, layout, parsers, stats, CLI
+├── tests/                             # unit tests: python -m unittest discover -s tests
 ├── infrastructure/                    # planned: terraform/, ansible/, kubernetes/
 ├── manifests/                         # cilium/, network-policies/, falco/, tetragon/, workloads/
-├── runtime/                           # Falco values (being refactored)
+├── runtime/                           # Falco values, Tetragon policy (being refactored)
 ├── scripts/                           # setup-cluster.sh, configure-case.sh, run-experiment.sh, ...
 ├── monitoring/                        # planned: prometheus/, grafana/
-├── analysis/                          # planned: detection_parser.py, statistical_analysis.py, visualize_results.py
+├── analysis/                          # analyze.py, detection_parser.py (statistical_analysis.py, visualize_results.py planned)
 ├── data/
 │   ├── raw/                           # planned; gitignored; archived on release
 │   ├── metadata/
