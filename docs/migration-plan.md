@@ -1,0 +1,248 @@
+# Migration Plan, Consistency Review, and Phase 2 Execution Plan
+
+| Field | Value |
+| --- | --- |
+| Document | Phase 2 planning record: changelog, consistency review, legacy migration table, implementation plan |
+| Date | 2026-12-20 |
+| Applies to | `experiments/matrix.yaml` (`matrix_id: v2-2x3`) |
+| Baseline | Tag `v0.1.0-scaffold` at `69a0539acb1a4c511815ddaffa67aec66c8b6194` (retired A–E scaffold) |
+| Published design | `main` at `205b4a0c77578cdb3d5b9434d6f5ad4e11d93093` (PR #1: five research documents) |
+| Status | Phase 2 in progress. No benchmark has been executed. No results exist. |
+
+This document records the review that precedes Phase 2 implementation. It does not
+replace the five authoritative documents (`README.md`, `docs/research-design.md`,
+`docs/experimental-protocol.md`, `docs/preregistration.md`, `experiments/matrix.yaml`).
+Where this document and those five disagree, the five win and this document is wrong.
+
+---
+
+## 1. Changelog
+
+### 1.1 What changed on GitHub
+
+| Date | Change | Commit |
+| --- | --- | --- |
+| 2026-12-11 | Original A–E scaffold, 37 files (Calico included, legacy scripts, templates) | `69a0539` (tagged `v0.1.0-scaffold`) |
+| 2026-12-20 | PR #1 merged: `README.md` rewritten; `docs/research-design.md`, `docs/experimental-protocol.md`, `docs/preregistration.md`, `experiments/matrix.yaml` added | `205b4a0` |
+| 2026-12-20 | PR #2: Phase 2 foundation P2.1 — this document, `bench/` package, `tests/` (82 unit tests), `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`, README status/layout update | PR #2 |
+
+### 1.2 State of each part of the repository
+
+| Part | On GitHub `main` | State |
+| --- | --- | --- |
+| Five authoritative documents | Yes, at `205b4a0` | Published, byte-identical to the local handoff bundle |
+| `experiments/matrix.yaml` | Yes | Validated (`v2-2x3`, 6 cases, 2 interactions, 7 secondary contrasts) |
+| Legacy shell scripts (`scripts/*.sh`) | Yes, still A–E logic | **Superseded**, to be migrated in Phase 2 (see §3) |
+| Legacy manifests (`manifests/**`) | Yes, includes Calico and Tetragon enforcement example | **Superseded**, migrated/removed in Phase 2 (see §3) |
+| Legacy runtime config (`runtime/falco-values.yaml`) | Yes | **Superseded** by matched-scope configuration |
+| Legacy analysis (`analysis/summarize.py`) | Yes | **Superseded** by interaction analysis |
+| Legacy data templates (`data/*.csv`) | Yes | **Superseded** by protocol §12 schemas |
+| `docs/related-work.md`, `docs/threats-to-validity.md`, `docs/deviations.md` | No | Planned; not Phase 2 blockers |
+| Orchestrator core (`bench/`, `tests/`, `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`) | Yes (PR #2) | P2.1 done: offline commands (`validate`, `plan-block`, `status`, `analyze`) and unit tests pass; cluster adapters arrive in P2.2 |
+| Monitoring stack (`monitoring/`) | No | Phase 2 (planned) |
+| Pilot data / confirmatory data / results / paper | No | Not started; must not exist before their phases |
+
+---
+
+## 2. Consistency review of the five authoritative documents
+
+Reviewed at commit `205b4a0`: `README.md`, `docs/research-design.md`,
+`docs/experimental-protocol.md`, `docs/preregistration.md`,
+`experiments/matrix.yaml`. Cross-checked against the legacy repository content.
+
+### 2.1 Canonical facts that are consistent across the documents
+
+| Topic | Canonical value | Agreement |
+| --- | --- | --- |
+| Case IDs | `base`, `np`, `falco`, `tetragon`, `np-falco`, `np-tetragon` | matrix `cases`; README table; design §5.1/§5.3; protocol §2.1/§12; prereg §3.1 |
+| Design | 2×3 blocked factorial: `network_policy` ∈ {off, on} × `runtime` ∈ {none, falco, tetragon} | consistent everywhere |
+| Fixed CNI | Cilium only; Calico excluded | matrix `fixed.cni`; README; design §5.4; protocol §1.2; prereg §3.2 |
+| Primary outcome | Inter-node HTTP p95 latency at `QPS_inter` (`inter` window) | matrix `primary_metric`; protocol §4.1; prereg §3.9 |
+| Secondary outcome | Intra-node HTTP p95 at `QPS_intra` (`intra` window) | matrix `secondary_metric`; protocol §4.1; prereg §3.6/§3.9 |
+| Primary estimand | `theta_falco,b`, `theta_tetragon,b` per block on log scale; `R = exp(E[theta])` | README; design §6.2; prereg §3.3; matrix `interactions` |
+| Interpretive estimand | `I_falco`, `I_tetragon` in ms; 95% bootstrap CI; not used for decisions | design §7.1; prereg §3.3/§3.11 |
+| Secondary contrasts | 7 contrasts, Holm-adjusted within family | matrix `secondary_contrasts`; prereg §3.3 |
+| QPS calibration | `base` only, 0.60 × capacity, per topology, fixed for all cases | matrix `qps_calibration`; protocol §5; prereg §3.6 |
+| Windows | sequential, never concurrent; warm-up 60 s, measurement 120 s, quiescence 60 s (max wait 180 s) | matrix `measurement_windows`; protocol §3.3/§9; prereg §3.7 |
+| Window order | counterbalanced at block level; confirmatory N even, N/2 each | matrix `measurement_windows.order_rule`; protocol §8.2; prereg §3.7 |
+| Runtime reference stream | `R_ref = 10 exec/s` in all six cases; nonces `evt-<run_id>-<window_id>-<seq>`; validity probes `valid-<run_id>-<seq>` | matrix `runtime_reference_stream`; protocol §4.2/§6; prereg §3.6 |
+| Gates | G1 Readiness & placement, G2 Connectivity, G3 Detection path, G4 Time sync, G5 Offered load, G6 Configuration | README; protocol §10; prereg §3.8 |
+| Invalid ≠ outlier | gate failure invalidates and is archived; never re-labelled | protocol §10/§14; prereg §3.7 step 6 |
+| Retry limit | at most 2 retries per case per block | protocol §14.2/§15; prereg §3.7 step 6; README step 7 |
+| RQ4 sweep | `np-falco` and `np-tetragon` only, inter-node only, at `QPS_inter`; rates `{10,50,100,250,500,1000}`; `T(r) = max(120, ceil(2000/r))` | matrix `event_rate_sweep`; protocol §4.3/§9.2; prereg §3.6 |
+| Data root | `data/raw`, `data/processed`, `data/metadata`; `results/` not used | protocol §12.1; README layout; prereg §3.15 |
+| Runtime tools | observation only; no enforcement | matrix `fixed.runtime_mode`; README; protocol §7.1; prereg §3.4/§3.14 |
+| CLI entry point | `scripts/run-experiment.sh` | protocol §13.1; README layout |
+
+### 2.2 Findings: gaps to close in Phase 2
+
+| ID | Finding | Evidence | Resolution |
+| --- | --- | --- | --- |
+| F1 | Legacy `.env.example` still defines `CALICO_VERSION` and `RESULTS_DIR="results"`, while prereg §3.5 defines tool versions "as in `.env.example`" and protocol §12.1 fixes the data root at `data/`. The legacy file contradicts both. | `.env.example` (legacy) vs prereg §3.5, protocol §12.1 | Rewrite `.env.example` (drop Calico, `RESULTS_DIR` → `DATA_DIR="data"`). |
+| F2 | README Safety section names `manifests/runtime/tetragon-block-python.example.yaml`, which the design excludes and Phase 2 removes. | README "Safety"; prereg §3.14/§3.15 | Update the README sentence when the file is removed; the file stays recoverable from tag `v0.1.0-scaffold`. |
+| F3 | G2 requires the "expected pattern" to match "3/3 pairs, both topologies", but the documents do not enumerate the probe pairs. | protocol §10 G2; prereg §3.8 G2 | Freeze an explicit probe matrix in pre-registration v1 (Phase 2.3); candidate: in-tenant `fortio-client → web-w1`, `fortio-client → web-w2`, `tenant-b test-client → tenant-b web`, `tenant-c test-client → tenant-c web` allowed in every case; cross-tenant `tenant-b test-client → web-w2` and `tenant-c test-client → web-w2` blocked when `network_policy=on` and allowed when `off`. |
+| F4 | Protocol §2.1 lists "tenant-b web + test-client" and "tenant-c web + test-client" with a "deterministic nodeSelector" but does not name the node. | protocol §2.1 | Fix the node in prereg v1 (Phase 2.3); candidate: all tenant-b/c pods on `worker-2`. |
+| F5 | Two naming forms coexist: run directory `run-01-<case_id>` (protocol §12.1) and `run_id` example `b001-r03-np-falco` (protocol §6.4). | protocol §12.1 vs §6.4 | Operationally defined: run index = position of the case in the block's `case_order` (1..6); directory `run-<run_index:02d>-<case_id>`; `run_id = b<block:03d>-r<run_index:02d>-<case_id>`. No conflict; recorded here so code and data agree. |
+| F6 | "At most 2 retries per case per block" is consistent in wording but the total attempt count is not stated. | protocol §14.2; prereg §3.7; README step 7 | Operational definition: 1 initial attempt + 2 retries = at most 3 attempts per case per block. To be stated explicitly in v1. |
+| F7 | The within-block randomization test is described as "10,000 seeded within-block re-labelings of the six cases", but the re-labeling group is not defined. | prereg §3.11 step 4 | Phase 2 implementation (`bench/stats.py`) uses the structure-preserving re-labeling: for a tool's 2×2 sub-design, swapping the runtime labels within both NetworkPolicy strata (equivalently swapping the NetworkPolicy labels within both runtime strata) flips the sign of `theta_b` and leaves main effects unchanged. Across blocks the test is the seeded sign-flip Monte Carlo test. The exact test is listed for freezing in v1. |
+| F8 | Protocol §11.1 says latency percentiles are "over the 120 s window"; sweep windows last `T(r)` seconds. | protocol §11.1 vs §4.3/§9.2 | Main-run wording. Sweep parsing uses the same Fortio parser over the sweep window duration; no change to the main-run definition. Note only. |
+| F9 | README status table still shows Phase 1 "In progress" and Phase 2 "Planned"; "Repository layout (target)" does not yet list `bench/`, `tests/`. | README "Project status", "Repository layout" | Update README status/layout in the Phase 2 PR that lands each part. |
+| F10 | Prereg §3.11 names NumPy, SciPy, statsmodels, pandas as analysis software; the Phase 2 orchestration core is implemented with Python 3.12+ standard library plus PyYAML only. | prereg §3.11 "Software" | Orchestrator has no scientific dependency; the reference implementation of the estimands in `bench/stats.py` is stdlib-only so it runs on any node. The analysis environment (including NumPy/SciPy when used) is pinned and recorded in v1. No contradiction with the estimands. |
+| F11 | Protocol §13.1 lists candidate subcommands (`calibrate-qps`, `parity-test`, `run-block`, `run-sweep-block`, `run-pilot`, `run-confirmatory`, `status`). Phase 2 adds non-mutating helpers (`validate`, `plan-block`, `analyze`). | protocol §13.1 | Additive only; `run-block`/`run-sweep-block`/`run-pilot`/`run-confirmatory` remain the execution commands and the confirmatory path still requires a complete block. Subcommand list to be frozen in v1. |
+| F12 | `docs/related-work.md`, `docs/threats-to-validity.md`, `docs/deviations.md` are referenced as "planned" but do not exist yet. | README layout; prereg §3.13/§3.16 | Intentionally planned; `related-work.md` is required before any novelty claim; `deviations.md` is required after v1 freeze. Not Phase 2 blockers. |
+| F13 | Legacy shell scripts, manifests, runtime configuration, analysis, and templates contradict the new design in many places (see §2.3). | repository at `69a0539` | Migrated per §3. |
+
+### 2.3 Legacy content that contradicts the new design
+
+These are the concrete code-level mismatches found while reading the legacy files.
+They are the reason the legacy scripts are migrated rather than patched in place.
+
+| # | Legacy file(s) | Mismatch with the new design |
+| --- | --- | --- |
+| L1 | `scripts/configure-case.sh` | Accepts only `A–E`; Case A requires "no runtime tool" and Case B requires Calico; there is no representation of the 2×3 grid. |
+| L2 | `scripts/run-network-tests.sh` | `EXPECT_CROSS_TENANT` defaults to `blocked` (wrong for `base`, `falco`, `tetragon` where NetworkPolicy is off); treats any `wget` failure as "blocked" without separating DNS, Service, endpoint, or application failure; only tests tenant-to-tenant, not the in-tenant measurement paths. |
+| L3 | `scripts/run-runtime-probe.sh` | One benign `python -c print(...)` probe per invocation; no nonce, no rate, no ground truth, no matching. |
+| L4 | `scripts/capture-runtime-logs.sh` | Free-text logs with `--since=15m`; no JSON schema, no window boundaries, no attribution rules. |
+| L5 | `scripts/collect-snapshot.sh` | Takes `CASE_ID` in `A–E`; writes under `results/`; `kubectl top` snapshot only; does not record `spec.nodeName`, pod IP, Service endpoints, Helm values, `helm template`, chrony offsets, or CPU governor. |
+| L6 | `scripts/run-wrk.sh`, `scripts/run-iperf3.sh` | Legacy measurement tools; Fortio is the HTTP instrument, and throughput/loss (`iperf3`) is not an outcome. |
+| L7 | `scripts/apply-network-policies.sh` | Apply-only; no removal path; no idempotent reconcile contract. |
+| L8 | `scripts/deploy-tenants.sh` + `manifests/workloads/tenant-workloads.yaml` | A single `web` Deployment per namespace, no `web-w1`/`web-w2`, no `fortio-client`, no `probe-generator`, no `nodeSelector` placement. |
+| L9 | `manifests/runtime/tetragon-exec-observe.yaml` | No selector: emits every `execve` on the node, not the matched research scope. |
+| L10 | `manifests/runtime/tetragon-block-python.example.yaml` | Enforcement (`Sigkill`) — explicitly excluded by the design. |
+| L11 | `runtime/falco-values.yaml` | Keeps the default ruleset loaded and a broad rule (any `python*` in any container); not the matched-scope research ruleset; output not configured as JSON. |
+| L12 | `manifests/calico-installation.yaml`, `scripts/install-calico.sh`, `scripts/install-cilium.sh` (Calico guard), `scripts/init-control-plane.sh` (`cilium|calico`), `.env.example` (`CALICO_VERSION`) | Calico is out of scope. |
+| L13 | `scripts/run-runtime-probe.sh` + `manifests/workloads/runtime-tester.yaml` | Replaced by `probe-generator` (in-cluster generator, open-loop schedule, JSONL emission log). |
+| L14 | `data/measurements-template.csv`, `data/experiment-metadata-template.csv` | Legacy columns (`throughput_mbps`, `packet_loss_percent`, `detection_tp/fp/fn/tn`, `blocked_attempts`, `repetition`) do not match protocol §12.2. |
+| L15 | `analysis/summarize.py` | Computes per-group means/medians of legacy columns; no p95 extraction, no interaction, no bootstrap, no randomization test, no Holm, no gate handling. |
+| L16 | `docs/experiment-matrix.md` | A–E matrix and contrasts; superseded by `experiments/matrix.yaml` and `docs/research-design.md` §5. |
+| L17 | `.gitignore` | Ignores `/results/` only; does not ignore `data/raw`, `data/processed`, `data/metadata` artifacts. |
+| L18 | `assets/kubernetes-security-architecture.svg` | Depicts the legacy A–E architecture; not referenced by the new README. |
+
+---
+
+## 3. Final migration table (file by file)
+
+Decisions: **KEEP** (retain, at most cosmetic changes), **EXTEND** (retain and add
+capabilities), **REWRITE** (same responsibility, new logic for the 2×3 design),
+**REPLACE** (delete old file, new file takes over its responsibility), **DELETE**
+(remove from the active tree; recoverable from tag `v0.1.0-scaffold`).
+No file is deleted without a row in this table.
+
+### 3.1 Root
+
+| Legacy file | Decision | Target | Notes |
+| --- | --- | --- | --- |
+| `README.md` | KEEP + status/layout update | `README.md` | The published design README stays authoritative; Phase 2 updates the status table and repository layout as parts land (F9, F2). |
+| `LICENSE` | KEEP | `LICENSE` | Unchanged. |
+| `.gitignore` | REWRITE | `.gitignore` | Ignore generated data (`data/raw/`, `data/processed/`, `data/metadata/`), keep templates tracked, `results/` removed. |
+| `.env.example` | REWRITE | `.env.example` | Remove `CALICO_VERSION`, `RESULTS_DIR`; add `DATA_DIR="data"`; keep pinned Cilium/Falco/Tetragon chart versions; add pinned workload image tags. |
+| `.gitattributes` | NEW | `.gitattributes` | Force LF for `*.sh` and `*.py` so `scripts/run-experiment.sh` stays runnable from Windows checkouts with `core.autocrlf=true`. |
+| `assets/kubernetes-security-architecture.svg` | DELETE | — | Depicts retired A–E; not referenced by the new README; new diagram produced at publication time. |
+
+### 3.2 Documentation and experiments
+
+| Legacy file | Decision | Target | Notes |
+| --- | --- | --- | --- |
+| `docs/experiment-matrix.md` | DELETE | `experiments/matrix.yaml`, `docs/research-design.md` §5 | Superseded; the YAML is the single source of truth. |
+| `experiments/matrix.yaml` | KEEP | same | Published design; not edited in Phase 2. |
+| `docs/research-design.md`, `docs/experimental-protocol.md`, `docs/preregistration.md` | KEEP | same | Authoritative; only status/version lines change when the design is actually revised (recorded in `docs/deviations.md` after v1 freeze). |
+
+### 3.3 Scripts
+
+| Legacy file | Decision | Target | Notes |
+| --- | --- | --- | --- |
+| `scripts/lib.sh` | REWRITE | `scripts/lib.sh` | `DATA_DIR` replaces `RESULTS_DIR`; drop Calico defaults; keep `log/die/need/require_cluster`; add shared helpers used by the migrated scripts. |
+| `scripts/init-control-plane.sh` | REWRITE | `scripts/init-control-plane.sh` | Cilium only; no CNI argument; control-plane taint kept. |
+| `scripts/install-cilium.sh` | KEEP + minor | `scripts/install-cilium.sh` | Already matches protocol §1.2 chart settings; keep Calico-absence guard. |
+| `scripts/install-calico.sh` | DELETE | — | Calico excluded (L12). |
+| `scripts/install-falco.sh` | REWRITE | `scripts/install-falco.sh` | No "case D" wording; refuses if Tetragon present; installs the matched-scope values file; observation only. |
+| `scripts/install-tetragon.sh` | REWRITE | `scripts/install-tetragon.sh` | No "case E" wording; refuses if Falco present; installs the matched-scope TracingPolicy (observation only). |
+| `scripts/print-join-command.sh` | KEEP | same | Unchanged. |
+| `scripts/print-versions.sh` | REWRITE | `scripts/print-versions.sh` | Drop Calico; record actual chart versions; usable by snapshot/setup. |
+| `scripts/validate-cluster.sh` | REWRITE | `scripts/validate-cluster.sh` | Cilium-only cluster sanity check (nodes Ready, Cilium healthy, no Calico, CoreDNS); feeds G1/G6 evidence. |
+| `scripts/configure-case.sh` | REWRITE | `scripts/configure-case.sh` | Contract per protocol §13.3: accepts only the six authoritative IDs, rejects letters/unknown IDs; idempotently reconciles NetworkPolicy objects and runtime-tool release; verifies the other tool is absent. |
+| `scripts/deploy-tenants.sh` | REWRITE | `scripts/deploy-tenants.sh` | Deploys `web-w1`, `web-w2`, `fortio-client`, `probe-generator`, `tenant-b`/`tenant-c` web + `test-client`, and waits for readiness. |
+| `scripts/apply-network-policies.sh` | REWRITE | `scripts/apply-network-policies.sh` | Gains `apply`/`remove` modes (default `apply`); used by `configure-case.sh`. |
+| `scripts/run-network-tests.sh` | REWRITE | `scripts/run-network-tests.sh` | Becomes the G2 connectivity probe: explicit probe matrix, separates DNS failure, Service/endpoint failure, and connection refusal; writes structured JSON evidence. Not an HTTP p95 measurement. |
+| `scripts/run-wrk.sh` | DELETE | Fortio (via orchestrator) | Legacy load tool (L6). |
+| `scripts/run-iperf3.sh` | DELETE | — | Throughput is not an outcome (L6). |
+| `scripts/run-runtime-probe.sh` | DELETE | `probe-generator` + orchestrator validity probes | Replaced (L3, L13). |
+| `scripts/capture-runtime-logs.sh` | REWRITE | `scripts/capture-runtime-logs.sh` | Collect JSON output after a window closes, within explicit `--since-time`/`--until-time`; no A–E arguments. |
+| `scripts/collect-snapshot.sh` | EXTEND | `scripts/collect-snapshot.sh` | Kept and extended per protocol §11.4: placement fields (`nodeName`, `podIP`, `imageID`, `startTime`, `restartCount`), Service endpoints, Helm values and rendered templates, chrony offsets, CPU governor, MTU, orchestrator version, git commit; writes into the run's `snapshot/` directory. |
+| `scripts/run-experiment.sh` | NEW | `scripts/run-experiment.sh` | Official single entry point (protocol §13.1); bash wrapper around `python -m bench`. |
+
+### 3.4 Manifests and runtime configuration
+
+| Legacy path | Decision | Target | Notes |
+| --- | --- | --- | --- |
+| `manifests/calico-installation.yaml` | DELETE | — | Calico excluded. |
+| `manifests/networkpolicy/namespaces.yaml` | KEEP | same | `tenant-a`, `tenant-b`, `tenant-c` unchanged. |
+| `manifests/networkpolicy/default-deny.yaml` | KEEP | same | Standard NetworkPolicy set, unchanged. |
+| `manifests/networkpolicy/allow-dns.yaml` | KEEP | same | Standard NetworkPolicy set, unchanged. |
+| `manifests/networkpolicy/allow-same-tenant.yaml` | KEEP | same | Standard NetworkPolicy set, unchanged. |
+| `manifests/workloads/tenant-workloads.yaml` | REWRITE | `manifests/workloads/tenant-workloads.yaml` | `web-w1` on `worker-1`, `web-w2` on `worker-2`, one Service each, tenant-b/c web + `test-client` (node fixed in v1, F4). |
+| `manifests/workloads/runtime-tester.yaml` | DELETE | `manifests/workloads/probe-generator.yaml` (new) | Replaced. |
+| `manifests/workloads/fortio-client.yaml` | NEW | same | Fortio client pinned to `worker-1`; image and resources frozen in v1. |
+| `manifests/workloads/probe-generator.yaml` | NEW | same | Generator pod pinned to `worker-1`; mounts the generator program from `workloads/probe-generator/`. |
+| `manifests/runtime/tetragon-exec-observe.yaml` | REWRITE | same | Selector matches `/usr/local/bin/python` only; no `matchActions` (default observe/Post); observation only. |
+| `manifests/runtime/tetragon-block-python.example.yaml` | DELETE | — | Enforcement excluded (L10); preserved in tag `v0.1.0-scaffold`. |
+| `runtime/falco-values.yaml` | REWRITE | same | `modern_ebpf`; JSON output; default ruleset not loaded; single research rule scoped to `/usr/local/bin/python`; no response actions. |
+
+### 3.5 Analysis and data
+
+| Legacy path | Decision | Target | Notes |
+| --- | --- | --- | --- |
+| `analysis/summarize.py` | REPLACE | `analysis/analyze.py` | Interaction estimands, BCa bootstrap, randomization test, Holm, decision rule; implemented in `bench/stats.py`. |
+| `analysis/detection_parser.py` | NEW | same | Falco/Tetragon JSON parsing, nonce matching, latency/loss/FP; implemented in `bench/detections.py`. |
+| `data/experiment-metadata-template.csv` | REWRITE | `data/templates/experiment-metadata-template.csv` | New run/snapshot metadata fields (protocol §11.4/§12.2). |
+| `data/measurements-template.csv` | REWRITE | `data/templates/windows-template.csv` | Protocol §12.2 `windows.csv` draft columns. |
+| `data/templates/*` (other) | NEW | `data/templates/` | Templates for `events.csv`, `detections.jsonl`, `block.json`, `run.json`; JSON schema files in `schemas/`. |
+| `monitoring/` | NEW | `monitoring/` | Prometheus + node_exporter + cAdvisor configuration (Phase 2.4). |
+
+### 3.6 Retained / deleted summary
+
+- **Deleted (10):** `assets/kubernetes-security-architecture.svg`, `docs/experiment-matrix.md`, `scripts/install-calico.sh`, `scripts/run-wrk.sh`, `scripts/run-iperf3.sh`, `scripts/run-runtime-probe.sh`, `manifests/calico-installation.yaml`, `manifests/workloads/runtime-tester.yaml`, `manifests/runtime/tetragon-block-python.example.yaml`; `analysis/summarize.py` is replaced by `analysis/analyze.py`.
+- **Kept unchanged:** `LICENSE`, `experiments/matrix.yaml`, the three design documents, the three NetworkPolicy manifests, `namespaces.yaml`, `print-join-command.sh`, `install-cilium.sh` (minor).
+- **Kept and extended:** `scripts/collect-snapshot.sh`.
+- **Rewritten/new:** everything else listed above.
+
+All deleted files remain available at tag `v0.1.0-scaffold`
+(`git show v0.1.0-scaffold:<path>`).
+
+---
+
+## 4. Phase 2 execution plan
+
+| Step | Scope | Exit criterion | Status |
+| --- | --- | --- | --- |
+| **P2.0** | Design reconciliation: consistency review, migration table, this document | Review recorded; open items listed for v1 | **Done** (this document) |
+| **P2.1** | Core harness package `bench/`: matrix loader, block design, data layout, Fortio parser, generator/detection parsers, estimands and inference, CLI wrapper `scripts/run-experiment.sh`; unit tests | Tests pass; `validate`, `plan-block`, `status` work without a cluster; analysis reproduces the prereg formulas on synthetic inputs | **Done** (PR #2; 82 unit tests pass) |
+| **P2.2** | Cluster adapters and per-run state machine (`run-block`, retries, `run.json`/`block.json`, gates G1–G6 wiring) | Dry-run state machine tests pass; gate evaluation covered by unit tests; execution path requires a live cluster (not yet exercised) | Planned |
+| **P2.3** | Environment and workload validation: Cilium-only setup, manifests, `configure-case.sh`, new workloads, runtime matched-scope config, G1/G2/G6/G3 probes | On a live testbed: `base` and `np` reconcile; all six cases pass G1/G2/G6; runtime cases pass G3 | Planned |
+| **P2.4** | Measurement pipeline: Fortio windows, generator, Prometheus queries, snapshot collector, collection and parsing into `data/raw` | On a live testbed: one full run of each case produces complete raw artifacts and valid `run.json` | Planned |
+| **P2.5** | Calibration/parity tooling: QPS ladder (`calibrate-qps`), parity test (`parity-test`), sweep runner | Ladder and parity commands run end-to-end on `base`/runtime cases; parity yields exactly one attributed record per probe | Planned |
+| **P2.6** | Pre-pilot review: reproducibility check, schema validation, documentation updates | User approval before any pilot block | Planned |
+
+### 4.1 Acceptance criteria before moving to the pilot
+
+1. No script, manifest, or data file uses legacy letters A–F as case IDs.
+2. Calico does not appear in any active execution path.
+3. Only the six authoritative case IDs are accepted by `configure-case.sh` and the orchestrator.
+4. Falco and Tetragon never run together in one case; `configure-case.sh` enforces exclusivity.
+5. No enforcement action is configured for either runtime tool.
+6. `scripts/run-experiment.sh` is the official single entry point.
+7. Confirmatory execution requires a complete block with a frozen even `N`; single-case execution is limited to calibration/parity.
+8. Every run is traceable to a block, a case, an attempt, and metadata.
+9. Invalid runs are archived with failed gates and reasons; never treated as outliers.
+10. `scripts/collect-snapshot.sh` is retained and extended.
+11. No fabricated data, results, or unexecuted measurements are committed.
+
+### 4.2 Items to freeze in pre-registration v1 (opened by this review)
+
+- Explicit G2 probe matrix (F3).
+- Node placement for tenant-b / tenant-c pods (F4).
+- Operational retry wording: 1 initial attempt + 2 retries = at most 3 attempts per case per block (F6).
+- Exact within-block randomization test (F7).
+- Closed subcommand list including the non-mutating helpers (F11).
+- Exact Falco values, Tetragon TracingPolicy, and output collection mechanism (protocol §7.1).
+- Pinned image digests, Fortio version and flags, Prometheus scrape interval and PromQL.

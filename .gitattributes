@@ -1,0 +1,6 @@
+# Normalize text files in the repository. Shell and Python scripts are kept LF
+# on every platform so scripts/run-experiment.sh stays runnable from Windows
+# checkouts (core.autocrlf=true would otherwise check them out with CRLF).
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
