@@ -1,272 +1,204 @@
-<div align="center">
+# Kubernetes Layered Security Benchmark
 
-# Kubernetes Microservices Security Benchmark
+**Measuring the Cumulative Performance Overhead and Interaction Effects of Layered Security in Kubernetes**
+*A Controlled Evaluation of Cilium Network Policies with Falco and Tetragon*
 
-**A reproducible lab for comparing Kubernetes network isolation and runtime security controls.**
+[![Research status](https://img.shields.io/badge/status-research%20design%20%2F%20pre--registration-0f766e?style=flat-square)](#project-status)
+[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-<p>
-  <a href="https://github.com/Ahmed-Mahmoud-Elsawy-Sabra/kubernetes-security-benchmark">
-    <img src="https://img.shields.io/badge/research-lab-0f766e?style=flat-square" alt="Research lab">
-  </a>
-  <a href="https://github.com/Ahmed-Mahmoud-Elsawy-Sabra/kubernetes-security-benchmark/blob/main/LICENSE">
-    <img src="https://img.shields.io/github/license/Ahmed-Mahmoud-Elsawy-Sabra/kubernetes-security-benchmark?style=flat-square" alt="MIT License">
-  </a>
-  <a href="https://github.com/Ahmed-Mahmoud-Elsawy-Sabra/kubernetes-security-benchmark/commits/main">
-    <img src="https://img.shields.io/github/last-commit/Ahmed-Mahmoud-Elsawy-Sabra/kubernetes-security-benchmark?style=flat-square" alt="Last commit">
-  </a>
-  <img src="https://img.shields.io/badge/Kubernetes-lab-326CE5?style=flat-square&logo=kubernetes&logoColor=white" alt="Kubernetes">
-  <img src="https://img.shields.io/badge/Bash-automation-4EAA25?style=flat-square&logo=gnubash&logoColor=white" alt="Bash">
-</p>
-
-[Architecture](#architecture) · [Experiment matrix](#experiment-matrix) · [Run the lab](#run-the-lab) · [Methodology](#methodology) · [Repository layout](#repository-layout)
-
-</div>
+[Research question](#research-question) · [Design](#experimental-design) · [Estimand](#primary-estimand-performance-interaction) · [Protocol](#experimental-protocol) · [Status](#project-status) · [Repository layout](#repository-layout)
 
 ---
 
-## The idea
+## Project status
 
-Kubernetes NetworkPolicy can restrict pod-to-pod communication, while runtime security tools observe activity inside workloads. This project provides a small, repeatable test environment for studying both layers and the overhead they introduce.
+> **This repository is at the research-design and pre-registration stage.** No measurements have been collected, no results exist, and no novelty claims are made. Values marked `TO BE FROZEN IN v1` in [`docs/preregistration.md`](docs/preregistration.md) will be fixed from pilot data before any confirmatory run. The earlier A–E comparison scaffold is retired and will be preserved under the git tag `v0.1.0-scaffold`.
 
-The benchmark compares five configurations across isolated runs. It is designed to keep the workload and policy manifests consistent, capture raw evidence, and make the limits of each comparison explicit.
+## Research question
 
-> **Research status:** this repository is an experiment scaffold. It contains setup scripts, manifests, test helpers, and data templates — **it does not contain benchmark measurements or experimental conclusions yet.**
+Kubernetes clusters commonly stack several eBPF-based security layers: a CNI that enforces Kubernetes `NetworkPolicy` at the network layer, and a runtime security tool that observes process behavior from the kernel. Each layer has been benchmarked in isolation. Much less is known about what happens **when the layers are enabled together**:
 
-## Architecture
+1. What does each layer cost on its own?
+2. Is the cost of the combined configuration **more than the product of the individual costs**, or is it simply multiplicative/additive?
+3. How do detection latency, event loss, and resource use behave as the monitored event rate increases?
 
-The diagram shows how the test scripts and traffic sources interact with the cluster, where network and runtime controls sit, and how evidence is collected for later analysis. The moving signal lines are visual cues only; they do not represent measured traffic.
+The study is a **2 × 3 blocked factorial experiment**. The CNI is held constant (Cilium). The two experimental factors are:
 
-<p align="center">
-  <img src="assets/kubernetes-security-architecture.svg" alt="Animated architecture diagram of the Kubernetes security benchmark" width="100%">
-</p>
+- **NetworkPolicy**: `off` / `on`
+- **Runtime observation**: `none` / `falco` / `tetragon`
 
-### Experiment flow
+The **primary contribution** is a pre-registered estimate of the *interaction* between the two layers, not a ranking of tools.
 
-```mermaid
-flowchart TD
-    A["Define one case: A–E"] --> B["Create a clean Kubernetes cluster"]
-    B --> C{"Choose one CNI"}
-    C -->|"A, C, D, E"| D["Install Cilium"]
-    C -->|"B"| E["Install Calico"]
-    D --> F["Deploy the same tenant workloads"]
-    E --> F
-    F --> G{"Configure the selected case"}
-    G -->|"A"| H["No NetworkPolicy; no runtime tool"]
-    G -->|"B"| I["Standard NetworkPolicy"]
-    G -->|"C"| J["Standard NetworkPolicy"]
-    G -->|"D"| K["Standard NetworkPolicy + Falco"]
-    G -->|"E"| L["Standard NetworkPolicy + Tetragon"]
-    H --> M["Warm up and run the test protocol"]
-    I --> M
-    J --> M
-    K --> M
-    L --> M
-    M --> N["Save raw logs, snapshots and CSV"]
-    N --> O["Summarize recorded measurements"]
+### Research questions
+
+| ID | Research question |
+| --- | --- |
+| **RQ1** | What is the performance overhead of enabling Kubernetes `NetworkPolicy` with Cilium? |
+| **RQ2** | What is the resource overhead introduced by Falco and Tetragon individually (observation mode only)? |
+| **RQ3** | Does combining network security and runtime observation introduce additional performance overhead beyond their individual costs? |
+| **RQ4** | How does the runtime event rate affect the trade-off between detection effectiveness and system performance? |
+
+Testable hypotheses (H1–H4, plus an exploratory mechanism hypothesis H5) and the full analysis plan are in [`docs/preregistration.md`](docs/preregistration.md).
+
+## Experimental design
+
+| Case ID | NetworkPolicy | Runtime | Role |
+| --- | --- | --- | --- |
+| `base` | off | none | Cilium baseline |
+| `np` | on | none | Isolates the NetworkPolicy layer |
+| `falco` | off | falco | Isolates Falco (observation only) |
+| `tetragon` | off | tetragon | Isolates Tetragon (observation only) |
+| `np-falco` | on | falco | Combined layer: NetworkPolicy × Falco |
+| `np-tetragon` | on | tetragon | Combined layer: NetworkPolicy × Tetragon |
+
+- **Interaction cells for Falco:** `base`, `np`, `falco`, `np-falco`.
+- **Interaction cells for Tetragon:** `base`, `np`, `tetragon`, `np-tetragon`.
+- **Factor levels:** `network_policy` ∈ {off, on}; `runtime` ∈ {none, falco, tetragon}.
+- The machine-readable single source of truth for the matrix is [`experiments/matrix.yaml`](experiments/matrix.yaml); scripts and documentation must read case definitions from it.
+- **Calico is excluded from the primary design.** It is deferred to a separate extension so that CNI choice does not confound the layered-interaction question.
+- Legacy case letters `A–E` are retired and must not be reused.
+
+### What is held constant across all cases
+
+- **Cilium** in every condition (`CILIUM_VERSION` pinned in `.env`; default `1.20.5`), `kubeProxyReplacement=false`, `routingMode=tunnel`, `tunnelProtocol=vxlan`, pod CIDR `10.244.0.0/16`.
+- **Hubble is disabled during measurement windows.**
+- **The same standard `NetworkPolicy` set** is applied in every `on` case: default-deny (ingress + egress), DNS egress to CoreDNS, same-namespace allow.
+- **Runtime tools run in observation mode only** (no blocking actions). The optional Tetragon `Sigkill` example is excluded from every case.
+- **Same workloads, deterministic pod placement, topology-specific fixed HTTP loads, reference runtime event stream, and monitoring stack** in all cases.
+- **Two topology windows per run, executed sequentially (never concurrently):** `inter` (client on worker-1 → `web-w2` on worker-2; **primary**) and `intra` (client on worker-1 → `web-w1` on worker-1; secondary), each warm-up + measurement at its own baseline-calibrated offered load (`QPS_inter`, `QPS_intra`), separated by a quiescence period. Window order is counterbalanced at block level.
+- **Kernel, container runtime, Kubernetes version, and hardware** are identical across conditions and recorded per run.
+
+## Primary estimand: performance interaction
+
+Let $Y_{c,b}$ be the run-level primary outcome — **inter-node HTTP p95 latency (ms)** at `QPS_inter` — for case $c$ in block $b$. A secondary topology outcome $Y^{\text{intra}}_{c,b}$ is defined identically for the intra-node window at `QPS_intra`. Cases are referenced only by their descriptive IDs.
+
+**Additive interaction** (reported in milliseconds; interpretive only):
+
+$$I_{\text{falco}} = Y(\text{np-falco}) - Y(\text{np}) - Y(\text{falco}) + Y(\text{base})$$
+
+$$I_{\text{tetragon}} = Y(\text{np-tetragon}) - Y(\text{np}) - Y(\text{tetragon}) + Y(\text{base})$$
+
+**Multiplicative interaction** (primary inference, on the log scale; block-indexed $\theta$):
+
+$$\theta_{\text{falco},b} = \ln Y_{\text{np-falco},b} - \ln Y_{\text{np},b} - \ln Y_{\text{falco},b} + \ln Y_{\text{base},b}, \qquad R_{\text{falco}} = \exp\!\big(\mathbb{E}[\theta_{\text{falco},b}]\big)$$
+
+$$\theta_{\text{tetragon},b} = \ln Y_{\text{np-tetragon},b} - \ln Y_{\text{np},b} - \ln Y_{\text{tetragon},b} + \ln Y_{\text{base},b}, \qquad R_{\text{tetragon}} = \exp\!\big(\mathbb{E}[\theta_{\text{tetragon},b}]\big)$$
+
+On a single block, $\exp(\theta_{\text{falco},b})$ equals the ratio of ratios $(Y_{\text{np-falco}} \times Y_{\text{base}}) / (Y_{\text{np}} \times Y_{\text{falco}})$, and likewise for Tetragon.
+
+| Value (latency; higher is worse) | Interpretation |
+| --- | --- |
+| $R_{\text{falco}} > 1$ or $R_{\text{tetragon}} > 1$ | **Super-additive cost** — layering both controls costs more than the product of their individual costs |
+| $R_{\text{falco}} = 1$ or $R_{\text{tetragon}} = 1$ | **No interaction** (multiplicative) — combined cost equals the product of individual costs |
+| $R_{\text{falco}} < 1$ or $R_{\text{tetragon}} < 1$ | **Sub-additive cost** — combined cost is lower than expected |
+
+For throughput (secondary; higher is better) the direction of interpretation reverses; **latency is the primary outcome**. Both additive and multiplicative interaction are estimated; inference is on the interaction contrast itself (block-bootstrap 95% CI on $\theta_{\text{falco}}, \theta_{\text{tetragon}}$ and a within-block randomization test, Holm-adjusted across the two tests), never by comparing separate significance tests. A null interaction is informative: if the 95% CI of $R_{\text{falco}}$ or $R_{\text{tetragon}}$ lies entirely within the pre-specified SESOI bounds $[1/S, S]$, the study reports "no interaction beyond SESOI" (equivalence), not merely "not significant".
+
+The **intra-node p95** is analyzed with the same contrasts and decision rule as a **secondary estimand**. Because `QPS_inter` and `QPS_intra` are calibrated separately, absolute latencies are never compared across topologies; every comparison is within a topology against its own `base`.
+
+## Measurement stack (planned)
+
+| Instrument | Purpose |
+| --- | --- |
+| **Fortio** (in-cluster pod on worker-1) | Topology-specific fixed-QPS open-loop HTTP: `QPS_inter` for the inter-node window (primary) and `QPS_intra` for the intra-node window (secondary), each 60% of `base` capacity calibrated separately per topology. Windows run sequentially, never concurrently. |
+| **Probe generator** (in-cluster pod on worker-1) | Executes `/usr/local/bin/python` with a unique nonce per event at a controlled open-loop rate (`R_ref`); runs during warm-up and measurement of both windows in all six cases; provides ground-truth emission timestamps. |
+| **Prometheus + node_exporter + cAdvisor** | Time-series CPU and memory for security agents, nodes, and pods over the measurement window (replaces `kubectl top` as evidence). |
+| **JSON event parsers** | Parse Falco and Tetragon JSON output; compute detection latency, event loss, TP/FP/FN/TN against generator ground truth. |
+| **Snapshot collector** (`collect-snapshot.sh`, kept and extended) | Versions, image digests, Helm releases, and cluster state per run. |
+| **chrony** | Clock synchronization across nodes; offset logged on every run. |
+| **`bpftool`** (exploratory sub-study only) | Per-program eBPF `run_time` / `run_cnt` with `kernel.bpf_stats_enabled=1`, enabled identically across the sub-study runs only. |
+
+## Experimental protocol
+
+1. **Environment setup** — prepare/verify the testbed, record versions and image digests, verify clock sync and node readiness.
+2. **Configure case** — reconcile the cluster to the case state (`base`, `np`, `falco`, `tetragon`, `np-falco`, `np-tetragon`); verify placement and configuration (G1, G2, G6) and run tagged validity probes in runtime cases (G3).
+3. **Window 1** — warm-up (candidate 60 s, discarded) then measurement (candidate 120 s, recorded) for the first window in the block's order (`inter` or `intra`) at that topology's fixed QPS plus the reference runtime event stream (`R_ref`).
+4. **Quiescence** — stop load and generator; wait a quiescence period (candidate 60 s) and verify resource stabilization before the second window.
+5. **Window 2** — warm-up and measurement for the other topology window; gates G4 and G5 are checked in both windows.
+6. **Collect metrics** — Fortio JSON, Prometheus time series, generator emission log, Falco/Tetragon JSON events, metadata snapshot; collection happens after the window closes, never by `kubectl exec` into measurement pods during an active window.
+7. **Repeat & randomize** — one block contains all six cases in a seeded random order; window order (`inter → intra` or `intra → inter`) is counterbalanced at block level (confirmatory N even, N/2 each). Invalid runs are recorded as invalid and retried (candidate: at most 2 retries per case per block); valid runs are never treated as outliers.
+8. **Analyze** — pre-registered contrasts with CIs, randomization tests, Holm correction, effect sizes; raw data and analysis scripts are released with the paper.
+
+The detailed protocol is in [`docs/experimental-protocol.md`](docs/experimental-protocol.md); the research design is in [`docs/research-design.md`](docs/research-design.md).
+
+### Validity gates (summary)
+
+A run is **invalid** (not an outlier) if any gate G1–G6 fails; every invalid run is stored with its failed gate and reason and retried per the retry policy. The authoritative gate table is in [`docs/experimental-protocol.md`](docs/experimental-protocol.md) §10.
+
+- **G1 Readiness & placement** — nodes Ready; pods Running/Ready on their planned nodes (`spec.nodeName`) with recorded pod IPs and matching Service endpoints; no unexpected restarts.
+- **G2 Connectivity** — allowed in-tenant paths succeed for both `web-w1` and `web-w2`; cross-tenant paths are blocked when NetworkPolicy is `on` and succeed when `off`; DNS resolves.
+- **G3 Detection path** — tagged validity probes are observed with correct attribution in runtime cases (candidate: 100% of 20 probes); tool pods healthy.
+- **G4 Time sync** — chrony offset within threshold (candidate: 5 ms) at window start and end.
+- **G5 Offered load** — achieved HTTP QPS and event rate within tolerance of targets (candidate: ±5%); Fortio client and probe generator stay within CPU/throttling headroom.
+- **G6 Configuration** — recorded state matches the intended case exactly.
+
+## Project status
+
+| Phase | Content | State |
+| --- | --- | --- |
+| **1. Research redesign** | Title, RQs, hypotheses, estimands, related work, research design (`docs/research-design.md`), experimental protocol (`docs/experimental-protocol.md`), pre-registration v0, `matrix.yaml` | **In progress** |
+| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | Planned |
+| **3. Pilot experiments** | 3–5 blocks; calibration of `QPS_inter`, `QPS_intra`, `C_inter`, `C_intra`, `R_ref`, sweep levels, window lengths; estimate interaction variance | Planned |
+| **4. Pre-registration v1 & full experiments** | Freeze SESOI and sample size from pilot; confirmatory randomized blocks; archive raw data | Planned |
+| **5. Analysis & publication** | Statistical analysis, figures, paper, Zenodo artifact | Planned |
+
+## Repository layout (target)
+
+```
+kubernetes-security-benchmark/
+│
+├── README.md                          # this file
+├── LICENSE
+├── .env.example                       # pinned tool versions
+├── docs/
+│   ├── research-design.md             # research design (what and why)
+│   ├── preregistration.md             # v0 (pilot phase); frozen v1 before confirmatory runs
+│   ├── related-work.md                # planned
+│   ├── experimental-protocol.md       # experimental protocol (how, step by step)
+│   ├── threats-to-validity.md         # planned
+│   └── deviations.md                  # planned
+├── experiments/
+│   ├── matrix.yaml                    # single source of truth for cases
+│   ├── workloads.yaml                 # planned
+│   └── profiles.yaml                  # planned
+├── infrastructure/                    # planned: terraform/, ansible/, kubernetes/
+├── manifests/                         # cilium/, network-policies/, falco/, tetragon/, workloads/
+├── runtime/                           # Falco values (being refactored)
+├── scripts/                           # setup-cluster.sh, configure-case.sh, run-experiment.sh, ...
+├── monitoring/                        # planned: prometheus/, grafana/
+├── analysis/                          # planned: detection_parser.py, statistical_analysis.py, visualize_results.py
+├── data/
+│   ├── raw/                           # planned; gitignored; archived on release
+│   ├── metadata/
+│   └── processed/
+└── .github/workflows/                 # planned: lint (shellcheck, yamllint, kubeconform)
 ```
 
-Each case is a separate test condition. Do not switch the primary CNI in place or layer Calico and Cilium in the same cluster.
+> Legacy scaffold scripts remain in place until Phase 2 refactoring. They are migrated, not deleted wholesale; `collect-snapshot.sh` is retained and extended.
 
-## Experiment matrix
+## Related work and positioning (preliminary)
 
-| Case | CNI | Standard Kubernetes NetworkPolicy | Runtime tool | Purpose |
-|:---:|---|:---:|---|---|
-| **A** | Cilium | No | None | Baseline: Cilium networking without additional policy |
-| **B** | Calico | Yes | None | Calico policy enforcement |
-| **C** | Cilium | Yes | None | Cilium policy enforcement |
-| **D** | Cilium | Yes | Falco | Add runtime observation with Falco |
-| **E** | Cilium | Yes | Tetragon | Add runtime observation with Tetragon |
+Adjacent work already covers individual layers and tool comparisons, for example: performance evaluation of Kubernetes CNI network policies (IEEE Access, 2025), in-depth analysis of eBPF-based runtime security tools including Falco and Tetragon (IEEE Access, 2025), comparative evaluation of runtime monitoring tools on detection time and resource use (SCITEPRESS, 2025), and eBPF tools for container breakout detection and mitigation (ECMS, 2026). Earlier CNI/policy performance studies include EuCNC 2021 and CloudNet 2019.
 
-**Fair-comparison rule:** B, C, D, and E use the same Kubernetes-standard NetworkPolicy manifests. The primary comparison does not add Cilium-specific L7 policies.
+The positioning of this study is **not** "which tool is faster". It is the factorial measurement of the **interaction** between a CNI-enforced `NetworkPolicy` layer and an eBPF runtime-observation layer on the same testbed. Whether this framing is genuinely unaddressed will be verified by a documented literature search in `docs/related-work.md` (planned); until then, no claim of being first is made.
 
-### What each comparison can tell us
+## Threats to validity (summary)
 
-| Comparison | Research question |
-|---|---|
-| A vs C | What changes when standard NetworkPolicies are added to the Cilium baseline? |
-| B vs C | How do Calico and Cilium compare with the same standard policies and workload? |
-| C vs D | What additional runtime observations and resource overhead appear with Falco? |
-| C vs E | What additional runtime observations and resource overhead appear with Tetragon? |
-| D vs E | How do Falco and Tetragon compare when observing the same benign runtime probe? |
+- **Construct:** Falco and Tetragon differ architecturally (hook points, rule evaluation, export paths); "matched observation scope" is attempted and the residual asymmetry is documented. Only standard `NetworkPolicy` is tested.
+- **Internal:** resource drift across blocks (mitigated by blocked design and randomization), clock skew (chrony + logged offset), shared-host virtualization noise, single operator.
+- **External:** one CNI, pinned versions, one kernel/runtime, two workers, one workload family; results do not automatically generalize to other CNIs, L7 policies, encryption, or clouds.
+- **Conclusion:** a null interaction can still be informative if the confidence interval is narrow enough to be bounded by the SESOI; otherwise it is reported as inconclusive with the minimum detectable effect.
 
-Falco and Tetragon are compared on equivalent observation events. Tetragon's optional process-blocking example is a separate enforcement test, not an equivalent outcome to Falco alerting.
+Full analysis is planned in `docs/threats-to-validity.md`.
 
-## Methodology
+## Out of scope for the primary study
 
-The experiment is intended to use the same node resources, Kubernetes version, kernel, container runtime, workload images, traffic profile, and measurement window across conditions. Record exact versions and image digests for every run.
+Calico comparisons; Cilium L7 (`CiliumNetworkPolicy`); WireGuard/IPsec encryption; Tetragon enforcement (`Sigkill`); service mesh; multi-cloud or multi-CNI setups; IPv6/dual-stack. Each requires a separate design and is deferred.
 
-### Evidence to collect
+## Safety
 
-| Area | Examples |
-|---|---|
-| Network enforcement | Expected vs observed same-tenant and cross-tenant connectivity |
-| Runtime observation | Probe event, alert/event output, detection delay |
-| Performance | Throughput, requests per second, average and tail latency |
-| Resource use | CPU and memory over the measurement window |
-| Reproducibility | Cluster versions, node details, image IDs, policy manifests, raw logs |
-
-The protocol proposes a warm-up period followed by repeated trials (30 repetitions as the initial target), with the baseline repeated at the end to help identify host drift. These are **planned protocol settings**, not completed runs.
-
-### Interpretation guardrails
-
-- A still requires a CNI. It means Cilium is installed as the base CNI, but no NetworkPolicy or runtime tool is added.
-- Build a clean cluster when changing between Calico and Cilium.
-- Keep the policy YAML identical for B–E, and verify CoreDNS labels before applying the DNS egress rule.
-- Install only the runtime tool assigned to the current case. D and E are separate runs.
-- A failed request is initially recorded as `blocked_or_failed`. Check DNS, service readiness, and application health before counting it as a policy block.
-- Use time-series monitoring for final CPU and memory analysis. `kubectl top` is a spot check, not a substitute for a measurement window.
-- Preserve raw outputs. Do not replace missing measurements with estimates or report expected outcomes as observed results.
-
-## Run the lab
-
-### 1. Prepare the nodes
-
-Install compatible versions of `kubeadm`, `kubelet`, `kubectl`, `containerd`, and Helm on every node. Configure the container runtime and kernel networking prerequisites for the Kubernetes version you select.
-
-Example baseline preparation on Debian/Ubuntu-based nodes:
-
-```bash
-sudo swapoff -a
-sudo modprobe overlay
-sudo modprobe br_netfilter
-
-cat <<'EOF' | sudo tee /etc/modules-load.d/k8s.conf
-overlay
-br_netfilter
-EOF
-
-cat <<'EOF' | sudo tee /etc/sysctl.d/99-kubernetes-cri.conf
-net.bridge.bridge-nf-call-iptables = 1
-net.ipv4.ip_forward = 1
-net.bridge.bridge-nf-call-ip6tables = 1
-EOF
-
-sudo sysctl --system
-```
-
-Review the official Kubernetes and CNI installation guides before using this on a real host. The commands above are a starting point, not a complete production hardening procedure.
-
-### 2. Configure the experiment
-
-Clone the repository and create a local environment file:
-
-```bash
-git clone https://github.com/Ahmed-Mahmoud-Elsawy-Sabra/kubernetes-security-benchmark.git
-cd kubernetes-security-benchmark
-
-cp .env.example .env
-```
-
-Initialize a clean control plane for **one** CNI:
-
-```bash
-# Cases A, C, D or E
-./scripts/init-control-plane.sh cilium
-
-# Case B — use a separate clean cluster
-./scripts/init-control-plane.sh calico
-```
-
-Join worker nodes using the `kubeadm join` command printed during initialization. Then install the matching CNI:
-
-```bash
-# Cilium cluster
-./scripts/install-cilium.sh
-
-# OR — Calico cluster
-./scripts/install-calico.sh
-```
-
-Deploy the tenant workloads:
-
-```bash
-./scripts/deploy-tenants.sh
-```
-
-### 3. Configure one case
-
-Run the matching command on the cluster prepared for that condition:
-
-```bash
-./scripts/configure-case.sh A
-./scripts/configure-case.sh B
-./scripts/configure-case.sh C
-./scripts/configure-case.sh D
-./scripts/configure-case.sh E
-```
-
-These commands are alternatives, not a sequence to run on one cluster. B requires a Calico cluster; A, C, D, and E require Cilium. Use a fresh, correctly prepared cluster for each condition.
-
-### 4. Validate and capture evidence
-
-```bash
-./scripts/validate-cluster.sh
-./scripts/print-versions.sh
-./scripts/collect-snapshot.sh C 1
-```
-
-Run the connectivity checks for the selected case:
-
-```bash
-CASE_ID=C ./scripts/run-network-tests.sh 1
-```
-
-For the runtime cases, execute the benign probe and capture the corresponding tool output:
-
-```bash
-# Case D
-./scripts/run-runtime-probe.sh D 1
-./scripts/capture-runtime-logs.sh falco D 1
-
-# Case E — on its own Cilium cluster
-./scripts/run-runtime-probe.sh E 1
-./scripts/capture-runtime-logs.sh tetragon E 1
-```
-
-The optional `run-wrk.sh` and `run-iperf3.sh` helpers expect separately provisioned load generators. See each script's usage and comments before running it.
-
-### 5. Summarize actual measurements
-
-Use `data/measurements-template.csv` to organize measurements, then pass a populated CSV to the summary utility:
-
-```bash
-python3 analysis/summarize.py path/to/measurements.csv
-```
-
-The helper summarizes the rows you provide. It does not run the benchmark, validate the experimental setup, or create missing measurements.
-
-## Repository layout
-
-```text
-.
-├── analysis/                 # Python summary utility
-├── assets/                   # Architecture diagram
-├── data/                     # Metadata and measurement templates
-├── docs/                     # Experiment matrix and interpretation notes
-├── manifests/
-│   ├── networkpolicy/        # Tenant isolation and DNS policies
-│   ├── runtime/              # Tetragon observation / optional enforcement
-│   └── workloads/            # Tenant workloads and test client
-├── runtime/                  # Falco configuration and research rule
-└── scripts/                  # Cluster setup, test and evidence collection
-```
-
-## Safety notes
-
-The optional `manifests/runtime/tetragon-block-python.example.yaml` sends SIGKILL to a matched process. It is excluded from the default Case E setup. Use it only in a disposable test environment after confirming exactly which process it can match.
-
-Do not run experimental enforcement policies on shared or production clusters. Review every manifest and script before applying it.
-
-## References
-
-- [Kubernetes — Network Policies](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
-- [Kubernetes — Creating a cluster with kubeadm](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/create-cluster-kubeadm/)
-- [Cilium — Kubernetes compatibility](https://docs.cilium.io/en/stable/network/kubernetes/compatibility/)
-- [Cilium — kubeadm installation](https://docs.cilium.io/en/stable/installation/k8s-install-kubeadm/)
-- [Calico — Self-managed Kubernetes installation](https://docs.tigera.io/calico/latest/getting-started/kubernetes/self-managed-onprem/onpremises)
-- [Falco documentation](https://falco.org/docs/)
-- [Tetragon — Kubernetes installation](https://tetragon.io/docs/installation/kubernetes/)
+All workloads and probes are benign. No attack tooling is included or executed. Experimental policies are applied only to disposable lab clusters. The destructive Tetragon example (`manifests/runtime/tetragon-block-python.example.yaml`) is excluded from every benchmark case.
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Code is released under the MIT License. Experimental data and documentation will be released under CC-BY-4.0 upon publication.

@@ -1,0 +1,223 @@
+# experiments/matrix.yaml
+#
+# Single source of truth for the experimental design.
+# Consumers: scripts/, analysis/, docs generation.
+# Design v2: 2x3 blocked factorial. Supersedes the legacy A-E scaffold.
+#
+# Do NOT edit case IDs or factor definitions without bumping matrix_id
+# and updating docs/preregistration.md.
+# Narrative documents: docs/research-design.md (why) and
+# docs/experimental-protocol.md (how).
+# Values annotated "candidate" or with frozen: false are pilot defaults and
+# are frozen in preregistration v1.
+
+schema_version: 1
+matrix_id: "v2-2x3"
+title: "Layered Security Performance Interaction: Cilium NetworkPolicy x Runtime Observation"
+status: "preregistration-v0"
+
+design:
+  type: "blocked_factorial"
+  full_factorial: true
+  blocked_by: "block"
+  block_definition: "one block contains one valid run of every case; order is a seeded random shuffle"
+  randomization: "seeded_permutation_within_block"
+  factors:
+    network_policy:
+      description: "Standard Kubernetes NetworkPolicy set applied to tenant namespaces"
+      levels: ["off", "on"]
+    runtime:
+      description: "Runtime observation tool, observation mode only (no enforcement actions)"
+      levels: ["none", "falco", "tetragon"]
+  fixed:
+    cni: "cilium"
+    cni_version_env: "CILIUM_VERSION"
+    cilium_kube_proxy_replacement: false
+    cilium_routing_mode: "tunnel"
+    cilium_tunnel_protocol: "vxlan"
+    hubble_during_measurement: "disabled"
+    calico_primary_design: "excluded"
+    runtime_mode: "observation_only"
+
+primary_metric:
+  id: "http_p95_latency_ms"
+  description: "Run-level p95 HTTP request latency, inter-node placement, fixed-QPS open-loop load"
+  topology: "inter-node"
+  window_id: "inter"
+  qps_parameter: "QPS_inter"
+  role: "primary"
+  better_direction: "lower"
+  inference_scale: "log"
+  interaction_inference_scale: "multiplicative_ratio"
+
+secondary_metric:
+  id: "intra_http_p95_latency_ms"
+  description: "Run-level p95 HTTP request latency, intra-node placement, fixed-QPS open-loop load"
+  topology: "intra-node"
+  window_id: "intra"
+  qps_parameter: "QPS_intra"
+  role: "secondary_confirmatory"
+  better_direction: "lower"
+  inference_scale: "log"
+  interaction_inference_scale: "multiplicative_ratio"
+  contrasts: "same interaction and secondary contrasts and decision rule as the primary outcome, evaluated within the intra-node topology"
+  cross_topology_comparison: "never; QPS_inter and QPS_intra are calibrated separately and latency is compared only within a topology against its own base"
+
+# Two topology windows per run. They run one after the other inside every
+# case run and are never concurrent. The order is fixed per block and
+# counterbalanced across blocks.
+measurement_windows:
+  execution: "sequential_never_concurrent"
+  warmup_seconds: 60                # candidate; freeze in v1
+  measurement_seconds: 120          # candidate; freeze in v1
+  quiescence_seconds: 60            # between windows; candidate; freeze in v1
+  quiescence_max_wait_seconds: 180  # candidate; freeze in v1
+  order_balance: "block_level_counterbalanced"
+  order_rule: "confirmatory N must be even; N/2 blocks inter-first and N/2 intra-first by seeded permutation; all cases in a block share the same order; pilot alternates with a seeded coin flip"
+  frozen: false
+  windows:
+    - id: "inter"
+      topology: "inter-node"
+      role: "primary"
+      client: "fortio-client (worker-1)"
+      target: "web-w2 (worker-2)"
+      qps_parameter: "QPS_inter"
+    - id: "intra"
+      topology: "intra-node"
+      role: "secondary"
+      client: "fortio-client (worker-1)"
+      target: "web-w1 (worker-1)"
+      qps_parameter: "QPS_intra"
+
+# Offered loads are derived from capacity calibration on the base case only
+# and then fixed for all six cases.
+qps_calibration:
+  calibrated_case: "base"
+  factor: 0.60
+  formulas:
+    QPS_inter: "0.60 * QPS_max_inter_base"
+    QPS_intra: "0.60 * QPS_max_intra_base"
+  qps_max_definition: "highest offered level on base with HTTP error rate < 1%, p95 <= 1.25x previous level, Fortio client < 60% of CPU limit with zero throttled periods, worker-1 CPU < 80%"
+  calibration_checks:
+    error_rate_pct_lt: 1
+    saturation_knee_p95_ratio_max: 1.25
+    replicate_windows: 3
+    replicate_p95_cv_pct_max: 5
+    round_to_rps: 10
+  worker1_cpu_pct_max: 80          # candidate; freeze in v1
+  fixed_for_all_cases: true
+  recalibrated_per_case: false
+  fortio_headroom:
+    cpu_limit_pct_max: 60          # candidate; freeze in v1
+    throttled_periods_max: 0       # candidate; freeze in v1
+  frozen: false
+
+# Reference runtime event stream: same generator and rate in every case,
+# including base and np, during warm-up and measurement of both windows.
+runtime_reference_stream:
+  rate_exec_per_s: 10               # candidate; R_ref; freeze in v1
+  applies_to_cases: "all six cases"
+  active_during: "warm-up and measurement of both windows; paused during quiescence, reconfiguration, and collection"
+  generator_headroom_cpu_limit_pct_max: 25   # candidate; freeze in v1
+  nonce_schema: "evt-<run_id>-<window_id>-<seq>"
+  validity_probe_nonce_schema: "valid-<run_id>-<seq>"
+  frozen: false
+
+cases:
+  - id: "base"
+    network_policy: "off"
+    runtime: "none"
+    label: "Cilium baseline"
+  - id: "np"
+    network_policy: "on"
+    runtime: "none"
+    label: "Cilium + NetworkPolicies"
+  - id: "falco"
+    network_policy: "off"
+    runtime: "falco"
+    label: "Cilium + Falco (observation only)"
+  - id: "tetragon"
+    network_policy: "off"
+    runtime: "tetragon"
+    label: "Cilium + Tetragon (observation only)"
+  - id: "np-falco"
+    network_policy: "on"
+    runtime: "falco"
+    label: "Cilium + NetworkPolicies + Falco"
+  - id: "np-tetragon"
+    network_policy: "on"
+    runtime: "tetragon"
+    label: "Cilium + NetworkPolicies + Tetragon"
+
+# Primary confirmatory contrasts for RQ3 (Holm-adjusted family of two tests).
+# id = additive interaction (ms); multiplicative_id = ratio-of-ratios
+# (primary inference scale); log_contrast_id = per-block log contrast.
+interactions:
+  - id: "I_falco"
+    multiplicative_id: "R_falco"
+    log_contrast_id: "theta_falco"
+    factors: ["network_policy", "runtime"]
+    runtime: "falco"
+    cells:
+      combined: "np-falco"
+      network_policy_only: "np"
+      runtime_only: "falco"
+      baseline: "base"
+    additive_ms: "Y(np-falco) - Y(np) - Y(falco) + Y(base)"
+    multiplicative: "(Y(np-falco) * Y(base)) / (Y(np) * Y(falco))"
+    log_contrast: "ln(Y(np-falco)) - ln(Y(np)) - ln(Y(falco)) + ln(Y(base))"
+    interpretation_primary_latency:
+      "> 1": "super-additive cost"
+      "= 1": "no interaction (multiplicative)"
+      "< 1": "sub-additive cost"
+  - id: "I_tetragon"
+    multiplicative_id: "R_tetragon"
+    log_contrast_id: "theta_tetragon"
+    factors: ["network_policy", "runtime"]
+    runtime: "tetragon"
+    cells:
+      combined: "np-tetragon"
+      network_policy_only: "np"
+      runtime_only: "tetragon"
+      baseline: "base"
+    additive_ms: "Y(np-tetragon) - Y(np) - Y(tetragon) + Y(base)"
+    multiplicative: "(Y(np-tetragon) * Y(base)) / (Y(np) * Y(tetragon))"
+    log_contrast: "ln(Y(np-tetragon)) - ln(Y(np)) - ln(Y(tetragon)) + ln(Y(base))"
+    interpretation_primary_latency:
+      "> 1": "super-additive cost"
+      "= 1": "no interaction (multiplicative)"
+      "< 1": "sub-additive cost"
+
+# Secondary contrasts: reported with 95% CIs; Holm-adjusted within family.
+secondary_contrasts:
+  - id: "effect_np"
+    contrast: "Y(np) - Y(base)"
+  - id: "effect_falco"
+    contrast: "Y(falco) - Y(base)"
+  - id: "effect_tetragon"
+    contrast: "Y(tetragon) - Y(base)"
+  - id: "incremental_np_on_falco"
+    contrast: "Y(np-falco) - Y(falco)"
+  - id: "incremental_np_on_tetragon"
+    contrast: "Y(np-tetragon) - Y(tetragon)"
+  - id: "incremental_falco_on_np"
+    contrast: "Y(np-falco) - Y(np)"
+  - id: "incremental_tetragon_on_np"
+    contrast: "Y(np-tetragon) - Y(np)"
+
+# RQ4: runtime event-rate sweep on the stacked configurations only.
+# Candidate values only; final levels are calibrated from the pilot and
+# frozen in preregistration v1. The sweep uses the inter-node window only.
+event_rate_sweep:
+  cases: ["np-falco", "np-tetragon"]
+  event_rates_exec_per_s: [10, 50, 100, 250, 500, 1000]
+  http_topology: "inter-node"
+  http_qps_parameter: "QPS_inter"
+  warmup_seconds: 60                                  # candidate; freeze in v1
+  window_seconds_formula: "max(120, ceil(2000 / r))"  # candidate; freeze in v1
+  min_events_per_window: 2000                         # candidate; freeze in v1
+  reference_rate_exec_per_s: 10                       # candidate for main blocks (= R_ref); freeze in v1
+  frozen: false
+
+retired_ids:
+  note: "Legacy scaffold cases A-E (tag v0.1.0-scaffold) are retired and must not be reused."
