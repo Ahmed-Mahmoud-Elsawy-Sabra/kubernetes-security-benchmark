@@ -9,10 +9,15 @@ experimental protocol (docs/experimental-protocol.md) for matrix v2-2x3:
 - Fortio JSON parsing                    (bench.fortio)
 - generator / Falco / Tetragon parsing   (bench.detections)
 - estimands and inference                (bench.stats, bench.analysis)
+- experiment settings and the manifest   (bench.settings)
+- validity gates G1-G6                   (bench.gates)
+- per-run state machine and retries      (bench.runner)
+- Kubernetes/Prometheus adapters         (bench.cluster, bench.prometheus)
 - command line interface                 (bench.cli, scripts/run-experiment.sh)
 
-No module in this package talks to a Kubernetes cluster in the P2.1
-foundation. Cluster adapters arrive in P2.2.
+Cluster adapters (bench.cluster, bench.prometheus) are imported only by the
+execution subcommands; the rest of the package stays importable without a
+cluster or kubectl.
 """
 
-__version__ = "0.2.0-dev"
+__version__ = "0.3.0-dev"

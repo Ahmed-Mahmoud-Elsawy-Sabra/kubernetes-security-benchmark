@@ -6,9 +6,15 @@
 #   scripts/run-experiment.sh status
 #   scripts/run-experiment.sh analyze --windows data/processed/windows.csv --out data/processed/analysis
 #
-# Execution subcommands (calibrate-qps, parity-test, run-block, run-sweep-block,
-# run-pilot, run-confirmatory) need a live cluster and the P2.2 runner; until it
-# lands they exit with code 3 without touching the cluster.
+# Execution subcommands (run-block, run-sweep-block, run-pilot, run-confirmatory)
+# use the Phase 2.2 state-machine runner and cluster backend; they need kubectl,
+# helm and ssh access to the testbed and exit with code 3 without touching
+# anything when the cluster or a runtime service is unavailable. Confirmatory
+# commands require the frozen pre-registration marker in
+# data/metadata/experiment-manifest.json.
+#
+# calibrate-qps and parity-test are recognised but remain P2.5 stubs: they exit
+# with code 3 without executing anything.
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

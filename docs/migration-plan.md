@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Document | Phase 2 planning record: changelog, consistency review, legacy migration table, implementation plan |
-| Date | 2026-12-20 |
+| Date | 2026-12-20 (updated 2026-12-21) |
 | Applies to | `experiments/matrix.yaml` (`matrix_id: v2-2x3`) |
 | Baseline | Tag `v0.1.0-scaffold` at `69a0539acb1a4c511815ddaffa67aec66c8b6194` (retired A–E scaffold) |
 | Published design | `main` at `205b4a0c77578cdb3d5b9434d6f5ad4e11d93093` (PR #1: five research documents) |
@@ -25,6 +25,7 @@ Where this document and those five disagree, the five win and this document is w
 | 2026-12-11 | Original A–E scaffold, 37 files (Calico included, legacy scripts, templates) | `69a0539` (tagged `v0.1.0-scaffold`) |
 | 2026-12-20 | PR #1 merged: `README.md` rewritten; `docs/research-design.md`, `docs/experimental-protocol.md`, `docs/preregistration.md`, `experiments/matrix.yaml` added | `205b4a0` |
 | 2026-12-20 | PR #2: Phase 2 foundation P2.1 — this document, `bench/` package, `tests/` (82 unit tests), `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`, README status/layout update | PR #2 |
+| 2026-12-21 | PR #3: Phase 2.2 — experiment settings/manifest resolution, validity gates G1–G6, Prometheus client/queries, per-run state machine with archival/retry/resume, Kubernetes `ClusterBackend`, wired CLI execution subcommands, CLI execution tests (271 offline tests pass) | PR #3 |
 
 ### 1.2 State of each part of the repository
 
@@ -38,7 +39,7 @@ Where this document and those five disagree, the five win and this document is w
 | Legacy analysis (`analysis/summarize.py`) | Yes | **Superseded** by interaction analysis |
 | Legacy data templates (`data/*.csv`) | Yes | **Superseded** by protocol §12 schemas |
 | `docs/related-work.md`, `docs/threats-to-validity.md`, `docs/deviations.md` | No | Planned; not Phase 2 blockers |
-| Orchestrator core (`bench/`, `tests/`, `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`) | Yes (PR #2) | P2.1 done: offline commands (`validate`, `plan-block`, `status`, `analyze`) and unit tests pass; cluster adapters arrive in P2.2 |
+| Orchestrator core + cluster adapters (`bench/`, `tests/`, `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`) | Yes (PR #2, PR #3) | P2.1 + P2.2 done: offline commands (`validate`, `plan-block`, `status`, `analyze`) and execution subcommands wired through the runner/cluster backend; 271 offline tests pass. Live cluster path not yet exercised; legacy scripts/manifests still in place until P2.3 |
 | Monitoring stack (`monitoring/`) | No | Phase 2 (planned) |
 | Pilot data / confirmatory data / results / paper | No | Not started; must not exist before their phases |
 
@@ -217,7 +218,7 @@ All deleted files remain available at tag `v0.1.0-scaffold`
 | --- | --- | --- | --- |
 | **P2.0** | Design reconciliation: consistency review, migration table, this document | Review recorded; open items listed for v1 | **Done** (this document) |
 | **P2.1** | Core harness package `bench/`: matrix loader, block design, data layout, Fortio parser, generator/detection parsers, estimands and inference, CLI wrapper `scripts/run-experiment.sh`; unit tests | Tests pass; `validate`, `plan-block`, `status` work without a cluster; analysis reproduces the prereg formulas on synthetic inputs | **Done** (PR #2; 82 unit tests pass) |
-| **P2.2** | Cluster adapters and per-run state machine (`run-block`, retries, `run.json`/`block.json`, gates G1–G6 wiring) | Dry-run state machine tests pass; gate evaluation covered by unit tests; execution path requires a live cluster (not yet exercised) | Planned |
+| **P2.2** | Cluster adapters and per-run state machine (`run-block`, retries, `run.json`/`block.json`, gates G1–G6 wiring) | Dry-run state machine tests pass; gate evaluation covered by unit tests; execution path requires a live cluster (not yet exercised) | **Done** (PR #3; 271 offline tests pass incl. 166 tests across `test_settings`/`test_gates`/`test_prometheus`/`test_runner`/`test_cluster` and 23 new CLI execution tests; live cluster path deferred to P2.3/P2.4) |
 | **P2.3** | Environment and workload validation: Cilium-only setup, manifests, `configure-case.sh`, new workloads, runtime matched-scope config, G1/G2/G6/G3 probes | On a live testbed: `base` and `np` reconcile; all six cases pass G1/G2/G6; runtime cases pass G3 | Planned |
 | **P2.4** | Measurement pipeline: Fortio windows, generator, Prometheus queries, snapshot collector, collection and parsing into `data/raw` | On a live testbed: one full run of each case produces complete raw artifacts and valid `run.json` | Planned |
 | **P2.5** | Calibration/parity tooling: QPS ladder (`calibrate-qps`), parity test (`parity-test`), sweep runner | Ladder and parity commands run end-to-end on `base`/runtime cases; parity yields exactly one attributed record per probe | Planned |
@@ -246,3 +247,55 @@ All deleted files remain available at tag `v0.1.0-scaffold`
 - Closed subcommand list including the non-mutating helpers (F11).
 - Exact Falco values, Tetragon TracingPolicy, and output collection mechanism (protocol §7.1).
 - Pinned image digests, Fortio version and flags, Prometheus scrape interval and PromQL.
+
+### 4.3 P2.2 implementation record (candidate constants and contracts)
+
+Implemented in PR #3: `bench/settings.py` (manifest + matrix resolution),
+`bench/gates.py` (pure G1–G6 evaluators), `bench/prometheus.py` (Prometheus
+client and PromQL builders), `bench/runner.py` (per-run state machine,
+retries, archival, resume, block execution), `bench/cluster.py`
+(`ClusterBackend`), and execution wiring in `bench/cli.py`. All values below
+are **candidates** frozen in preregistration v1.
+
+#### Candidate operational constants (`bench/cluster.py`, `bench/settings.py`)
+
+| Constant | Value | Note |
+| --- | --- | --- |
+| Fortio image | `fortio/fortio:1.77.0` | env override `FORTIO_IMAGE` |
+| Fortio Job placement | `worker-1`, label `app=fortio-client` | per-window warm-up + measurement Jobs |
+| Probe-generator URL | `http://probe-generator.tenant-a.svc.cluster.local:8080` | env override `PROBE_GENERATOR_URL` |
+| Prometheus URL | `http://cp-1:9090` | env override `PROMETHEUS_URL` |
+| chrony source | `ssh <node> chronyc tracking` | env override `CHRONY_SSH_USER`; offset parsed to ms |
+| `DETECTION_SETTLE_SECONDS` | `1.0` s | wait after measurement before collecting tool logs |
+| `PROMETHEUS_INGEST_WAIT_SECONDS` | `2.5` s | wait before window metric queries |
+| `POD_START_TIMEOUT_SECONDS` | `120` s | Fortio / generator pod start wait |
+| `JOB_GRACE_SECONDS` | `120` s | Fortio Job completion grace |
+| `VALIDITY_GRACE_SECONDS` | `60` s | validity-probe log grace |
+| `GENERATOR_IDLE_TIMEOUT_SECONDS` | `30` s | wait for generator to become idle |
+| `GENERATOR_POLL_SECONDS` | `0.5` s | generator `/status` poll interval |
+| `QUIESCENCE_POLL_SECONDS` | `5` s | quiescence sampling interval |
+| Quiescence tolerances | `0.10` CPU cores, `32` MiB memory, `5` pct | drift beyond any tolerance (or missing baseline) → not stabilized |
+| Retry policy | `max_attempts = 3` (1 initial + 2 retries), backoff `30` s | failed attempts archived under `attempts/attempt-<nn>/` |
+| Cooldown after run | `30` s | backend failure during cooldown is recorded as a warning, not fatal |
+
+#### Generator HTTP and log contract (implemented in P2.4)
+
+- `POST /run`: stream mode `{"mode":"stream","run_id","block_id","case_id","window_id","topology","rate"}`; validity mode `{"mode":"validity","run_id","count","interval_s"}`. Warm-up uses the same `window_id` with suffix `-warmup`.
+- `POST /stop` returns the generator to idle; `GET /status` returns `{"state","mode","done"}` and must switch state **before** responding to `/run`; `GET /healthz` is the liveness endpoint.
+- Logs are read after the window closes via `kubectl exec` from the `probe-generator` pod: `/var/log/probe-generator/stream-<run_id>-<window_id>.jsonl` and `validity-<run_id>.jsonl`.
+
+#### Gate/observation details
+
+- Detection-agent health and runtime logs exclude supporting operator pods by the `{tool}-operator-` name prefix even when they carry the tool label.
+- `parse_networkpolicies` records only the three tenant namespaces (`tenant-a`, `tenant-b`, `tenant-c`); objects in other namespaces (e.g. `kube-system`) are ignored.
+- Missing evidence is always a gate failure; `wait_quiescence` reports `stabilized: false` when the baseline sample is missing or drift exceeds tolerance.
+
+#### CLI execution behavior
+
+- Exit codes: `0` success, `1` execution failure, `2` usage/configuration error, `3` cluster/runtime service unavailable.
+- `run-block`: pilot requires `--window-order` or `--blocks` (index within batch); confirmatory requires an even `--blocks N >= 2`, rejects `--window-order`, `--master-seed`, and all load overrides (`--qps-inter`, `--qps-intra`, `--c-inter`, `--c-intra`, `--r-ref`) with exit `2`, uses the frozen manifest seed/loads and derives counterbalanced window orders from the seeded batch assignment.
+- `run-pilot`: `--blocks` 3–5 (default 3), pilot seeds/overrides allowed, orders derived per block via `assign_window_orders`.
+- `run-confirmatory`: even `--blocks N >= 2`, frozen manifest required; hidden `--window-order` option exists only to produce an explicit usage error.
+- `run-sweep-block`: accepts only inter-node load flags (`--qps-inter`, `--c-inter`, `--r-ref`) and a seed; sweep window duration `T(r) = max(measurement_seconds, ceil(sweep_min_events / r))`.
+- Output is JSON `{"command","kind","data_root","status","preflight","blocks"}`; exit `0` only when every invoked block completed, and the batch stops after the first non-completed block. `RunnerError`/`BackendError`/`OSError` during the block loop → exit `1`; `BackendUnavailable` from the backend factory or `preflight()` → message on stderr ("no experiment was executed"), exit `3`, no data directory created; other `BackendError`/`OSError` from the factory or `preflight()` → exit `1`. `backend.close()` runs in `finally`.
+- `calibrate-qps` and `parity-test` remain P2.5 stubs (exit `3`, message mentions P2.5 and "no experiment was executed"); `parity-test --case` rejects non-runtime cases with exit `2`.

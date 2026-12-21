@@ -1,16 +1,24 @@
 """Command line interface behind ``scripts/run-experiment.sh`` (protocol §13.1).
 
-Subcommands implemented in the P2.1 foundation (no cluster required):
+Offline subcommands (no cluster required):
 
     validate       validate experiments/matrix.yaml
-    plan-block     print the seeded plan for one block (no cluster needed)
+    plan-block     print the seeded plan for one block
     status         summarize block/run state under data/
     analyze        compute preregistered estimates from processed windows.csv
 
-Subcommands that need a live cluster and the P2.2 runner (``calibrate-qps``,
-``parity-test``, ``run-block``, ``run-sweep-block``, ``run-pilot``,
-``run-confirmatory``) are recognised and validated here but exit with code 3
-until the cluster adapters are implemented.
+Cluster execution subcommands (Phase 2.2 runner, :class:`bench.cluster.ClusterBackend`):
+
+    run-block        execute one main six-case block (pilot or confirmatory)
+    run-sweep-block  execute one RQ4 sweep block
+    run-pilot        execute a pilot batch (3-5 blocks, calibration only)
+    run-confirmatory execute a frozen confirmatory batch (even N >= 2)
+
+``calibrate-qps`` and ``parity-test`` are recognised and validated here but
+exit with code 3 until the calibration/parity tooling is implemented (P2.5).
+
+Exit codes: 0 success, 1 execution failure, 2 usage/configuration error,
+3 cluster or runtime service not available.
 """
 
 from __future__ import annotations
@@ -20,7 +28,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 from . import __version__
 from .analysis import analyze_windows_csv
@@ -33,12 +41,24 @@ from .design import (
     plan_sweep_block,
 )
 from .layout import data_root, read_json, write_json
-from .matrix import MatrixError, REPO_ROOT, load_design
+from .matrix import Design, MatrixError, REPO_ROOT, load_design
+from .runner import Backend, BackendError, Runner, RunnerError
+from .settings import ExperimentSettings, build_settings
 from .stats import DEFAULT_ALPHA, DEFAULT_N_BOOT, DEFAULT_N_PERM, DEFAULT_SESOI
 
 EXIT_OK = 0
+EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_NOT_AVAILABLE = 3
+
+# CLI load override flags mapped to the canonical manifest/matrix keys.
+_LOAD_FLAGS: tuple[tuple[str, str], ...] = (
+    ("qps_inter", "QPS_inter"),
+    ("qps_intra", "QPS_intra"),
+    ("c_inter", "C_inter"),
+    ("c_intra", "C_intra"),
+    ("r_ref", "r_ref_exec_per_s"),
+)
 
 
 def _git_commit() -> str:
@@ -72,6 +92,31 @@ def _emit(payload: object) -> None:
     sys.stdout.write("\n")
 
 
+# --------------------------------------------------------------------------
+# cluster factories (patched in tests to avoid a live cluster)
+# --------------------------------------------------------------------------
+def make_backend(design: Design, settings: ExperimentSettings, *, repo_root: Path) -> Backend:
+    """Build the cluster backend for an execution command."""
+    from .cluster import ClusterBackend
+
+    return ClusterBackend(design, settings, repo_root=repo_root)
+
+
+def make_runner(
+    design: Design,
+    settings: ExperimentSettings,
+    backend: Backend,
+    data_root_path: Path,
+    *,
+    git_commit: str = "",
+) -> Runner:
+    """Build the state-machine runner for an execution command."""
+    return Runner(design, settings, backend, data_root_path, git_commit=git_commit)
+
+
+# --------------------------------------------------------------------------
+# offline subcommands
+# --------------------------------------------------------------------------
 def cmd_validate(args: argparse.Namespace) -> int:
     design = load_design(args.matrix)
     _emit(
@@ -242,11 +287,285 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# --------------------------------------------------------------------------
+# execution helpers
+# --------------------------------------------------------------------------
+def _resolve_roots(args: argparse.Namespace) -> tuple[Path, Path]:
+    repo_args = Path(args.repo_root) if args.repo_root else None
+    repo_root = repo_args if repo_args is not None else REPO_ROOT
+    root = data_root(repo_args, args.data_dir)
+    return repo_root, root
+
+
+def _load_overrides(args: argparse.Namespace) -> dict[str, Any]:
+    overrides: dict[str, Any] = {}
+    for attribute, key in _LOAD_FLAGS:
+        value = getattr(args, attribute, None)
+        if value is not None:
+            overrides[key] = value
+    return overrides
+
+
+def _confirmatory_option_error(args: argparse.Namespace, overrides: Mapping[str, Any]) -> str | None:
+    if getattr(args, "window_order", None):
+        return (
+            "confirmatory window orders are derived from the frozen batch seed; "
+            "--window-order is not allowed"
+        )
+    if getattr(args, "master_seed", None) is not None:
+        return "confirmatory runs use the frozen master seed from the manifest; --master-seed is not allowed"
+    if overrides:
+        return (
+            "confirmatory runs use the frozen loads from data/metadata/experiment-manifest.json; "
+            "CLI load overrides are not allowed"
+        )
+    return None
+
+
+def _cluster_unavailable(exc: Exception) -> int:
+    print(
+        f"error: {exc}\n"
+        "The Kubernetes cluster and its runtime services are required for execution; "
+        "no experiment was executed.",
+        file=sys.stderr,
+    )
+    return EXIT_NOT_AVAILABLE
+
+
+def _execute_blocks(
+    *,
+    command: str,
+    design: Design,
+    settings: ExperimentSettings,
+    root: Path,
+    repo_root: Path,
+    invocations: Sequence[Mapping[str, Any]],
+) -> int:
+    """Preflight the backend, run the planned blocks, print a JSON summary."""
+    from .cluster import BackendUnavailable
+
+    try:
+        backend = make_backend(design, settings, repo_root=repo_root)
+    except BackendUnavailable as exc:
+        return _cluster_unavailable(exc)
+    except (BackendError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+    try:
+        try:
+            preflight = backend.preflight()
+        except BackendUnavailable as exc:
+            return _cluster_unavailable(exc)
+        except (BackendError, OSError) as exc:
+            print(f"error: preflight failed: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+
+        blocks: list[dict[str, Any]] = []
+        failure: str | None = None
+        runner = make_runner(design, settings, backend, root, git_commit=_git_commit())
+        for invocation in invocations:
+            try:
+                if settings.kind == "sweep":
+                    summary = runner.run_sweep_block(block_index=int(invocation["block_index"]))
+                else:
+                    summary = runner.run_main_block(
+                        block_index=int(invocation["block_index"]),
+                        kind=settings.kind,
+                        window_order=str(invocation["window_order"]),
+                    )
+            except (RunnerError, BackendError, OSError) as exc:
+                failure = str(exc)
+                break
+            blocks.append(summary)
+            if summary.get("status") != "completed":
+                break
+
+        completed = (
+            failure is None
+            and len(blocks) == len(invocations)
+            and all(block.get("status") == "completed" for block in blocks)
+        )
+        _emit(
+            {
+                "command": command,
+                "kind": settings.kind,
+                "data_root": str(root),
+                "status": "completed" if completed else "failed",
+                "preflight": preflight,
+                "blocks": blocks,
+            }
+        )
+        if failure is not None:
+            print(f"error: {failure}", file=sys.stderr)
+        return EXIT_OK if completed else EXIT_FAILED
+    finally:
+        try:
+            backend.close()
+        except Exception:  # pragma: no cover - defensive cleanup
+            pass
+
+
+# --------------------------------------------------------------------------
+# execution subcommands
+# --------------------------------------------------------------------------
+def cmd_run_block(args: argparse.Namespace) -> int:
+    if args.index < 1:
+        print("error: --index must be >= 1", file=sys.stderr)
+        return EXIT_USAGE
+    design = load_design(args.matrix)
+    repo_root, root = _resolve_roots(args)
+    kind = args.kind
+    overrides = _load_overrides(args)
+
+    if kind == "confirmatory":
+        option_error = _confirmatory_option_error(args, overrides)
+        if option_error:
+            print(f"error: {option_error}", file=sys.stderr)
+            return EXIT_USAGE
+        blocks = args.blocks
+        if blocks is None or blocks < 2 or blocks % 2 != 0:
+            print(
+                "error: run-block --kind confirmatory requires an even --blocks N >= 2 (protocol §8.2)",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if args.index > blocks:
+            print(f"error: --index {args.index} is outside --blocks {blocks}", file=sys.stderr)
+            return EXIT_USAGE
+    elif args.window_order is None:
+        if not args.blocks:
+            print(
+                "error: pass --blocks <N> (batch size) or --window-order to run a pilot block",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if args.index > args.blocks:
+            print(f"error: --index {args.index} is outside --blocks {args.blocks}", file=sys.stderr)
+            return EXIT_USAGE
+
+    settings = build_settings(
+        design,
+        kind=kind,
+        data_root=root,
+        master_seed=args.master_seed,
+        load_overrides=overrides,
+    )
+    if kind == "pilot" and args.window_order is not None:
+        window_order = args.window_order
+    else:
+        orders = assign_window_orders(
+            range(1, args.blocks + 1), kind=kind, master_seed=settings.master_seed
+        )
+        window_order = orders[args.index]
+
+    return _execute_blocks(
+        command="run-block",
+        design=design,
+        settings=settings,
+        root=root,
+        repo_root=repo_root,
+        invocations=[{"block_index": args.index, "window_order": window_order}],
+    )
+
+
+def cmd_run_sweep_block(args: argparse.Namespace) -> int:
+    if args.index < 1:
+        print("error: --index must be >= 1", file=sys.stderr)
+        return EXIT_USAGE
+    design = load_design(args.matrix)
+    repo_root, root = _resolve_roots(args)
+    overrides = _load_overrides(args)
+    settings = build_settings(
+        design,
+        kind="sweep",
+        data_root=root,
+        master_seed=args.master_seed,
+        load_overrides=overrides,
+    )
+    return _execute_blocks(
+        command="run-sweep-block",
+        design=design,
+        settings=settings,
+        root=root,
+        repo_root=repo_root,
+        invocations=[{"block_index": args.index}],
+    )
+
+
+def cmd_run_pilot(args: argparse.Namespace) -> int:
+    blocks = args.blocks
+    if blocks is None or blocks < 3 or blocks > 5:
+        print(
+            "error: run-pilot requires --blocks between 3 and 5 (protocol §8.2)",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    design = load_design(args.matrix)
+    repo_root, root = _resolve_roots(args)
+    overrides = _load_overrides(args)
+    settings = build_settings(
+        design,
+        kind="pilot",
+        data_root=root,
+        master_seed=args.master_seed,
+        load_overrides=overrides,
+    )
+    orders = assign_window_orders(
+        range(1, blocks + 1), kind="pilot", master_seed=settings.master_seed
+    )
+    invocations = [
+        {"block_index": index, "window_order": orders[index]} for index in range(1, blocks + 1)
+    ]
+    return _execute_blocks(
+        command="run-pilot",
+        design=design,
+        settings=settings,
+        root=root,
+        repo_root=repo_root,
+        invocations=invocations,
+    )
+
+
+def cmd_run_confirmatory(args: argparse.Namespace) -> int:
+    blocks = args.blocks
+    if blocks < 2 or blocks % 2 != 0:
+        print(
+            "error: run-confirmatory requires an even --blocks N >= 2 (protocol §8.2)",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    overrides = _load_overrides(args)
+    option_error = _confirmatory_option_error(args, overrides)
+    if option_error:
+        print(f"error: {option_error}", file=sys.stderr)
+        return EXIT_USAGE
+    design = load_design(args.matrix)
+    repo_root, root = _resolve_roots(args)
+    settings = build_settings(design, kind="confirmatory", data_root=root)
+    orders = assign_window_orders(
+        range(1, blocks + 1), kind="confirmatory", master_seed=settings.master_seed
+    )
+    invocations = [
+        {"block_index": index, "window_order": orders[index]} for index in range(1, blocks + 1)
+    ]
+    return _execute_blocks(
+        command="run-confirmatory",
+        design=design,
+        settings=settings,
+        root=root,
+        repo_root=repo_root,
+        invocations=invocations,
+    )
+
+
+# --------------------------------------------------------------------------
+# P2.5 stubs
+# --------------------------------------------------------------------------
 def _not_available(name: str, detail: str) -> int:
     print(
         f"error: '{name}' {detail}\n"
-        "This build (P2.1 foundation) implements validate, plan-block, status, and analyze only.\n"
-        "Cluster execution arrives with the P2.2 runner; no experiment was executed.",
+        "This build implements calibration/parity tooling in P2.5; no experiment was executed.",
         file=sys.stderr,
     )
     return EXIT_NOT_AVAILABLE
@@ -262,15 +581,27 @@ def cmd_execute_stub(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_USAGE
-    if args.command in ("run-block", "run-sweep-block") and getattr(args, "index", 0) < 1:
-        print("error: --index must be >= 1", file=sys.stderr)
-        return EXIT_USAGE
-    if args.command == "run-confirmatory":
-        blocks = getattr(args, "blocks", 0)
-        if blocks < 2 or blocks % 2 != 0:
-            print("error: run-confirmatory requires an even --blocks N >= 2 (protocol §8.2)", file=sys.stderr)
-            return EXIT_USAGE
-    return _not_available(args.command, "needs the cluster runner (Phase 2.2)")
+    return _not_available(args.command, "needs the calibration/parity tooling (P2.5)")
+
+
+# --------------------------------------------------------------------------
+# parser
+# --------------------------------------------------------------------------
+def _add_seed_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--master-seed",
+        default=None,
+        help="master seed (pilot/sweep only; confirmatory uses the frozen manifest seed)",
+    )
+
+
+def _add_load_options(parser: argparse.ArgumentParser, *, include_intra: bool = True) -> None:
+    parser.add_argument("--qps-inter", dest="qps_inter", default=None, help="override QPS_inter (pilot/sweep)")
+    parser.add_argument("--c-inter", dest="c_inter", default=None, help="override C_inter (pilot/sweep)")
+    if include_intra:
+        parser.add_argument("--qps-intra", dest="qps_intra", default=None, help="override QPS_intra (pilot only)")
+        parser.add_argument("--c-intra", dest="c_intra", default=None, help="override C_intra (pilot only)")
+    parser.add_argument("--r-ref", dest="r_ref", default=None, help="override r_ref_exec_per_s (pilot/sweep)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -312,31 +643,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("--seed", type=int, default=20261220)
     p_analyze.set_defaults(func=cmd_analyze)
 
-    p_cal = sub.add_parser("calibrate-qps", help="run QPS calibration on base (needs cluster; P2.2)")
+    p_cal = sub.add_parser("calibrate-qps", help="run QPS calibration on base (needs cluster; P2.5)")
     p_cal.add_argument("--topology", choices=("inter", "intra"), required=True)
     p_cal.set_defaults(func=cmd_execute_stub)
 
-    p_parity = sub.add_parser("parity-test", help="run the Falco/Tetragon parity session (needs cluster; P2.2)")
+    p_parity = sub.add_parser("parity-test", help="run the Falco/Tetragon parity session (needs cluster; P2.5)")
     p_parity.add_argument("--case", default=None)
     p_parity.set_defaults(func=cmd_execute_stub)
 
-    p_block = sub.add_parser("run-block", help="execute one main six-case block (needs cluster; P2.2)")
+    p_block = sub.add_parser("run-block", help="execute one main six-case block (needs a cluster)")
     p_block.add_argument("--index", type=int, required=True)
     p_block.add_argument("--kind", choices=("pilot", "confirmatory"), default="pilot")
-    p_block.add_argument("--blocks", type=int, default=None)
-    p_block.set_defaults(func=cmd_execute_stub)
+    p_block.add_argument("--blocks", type=int, default=None, help="batch size N used to derive window orders")
+    p_block.add_argument("--window-order", choices=(WINDOW_INTER_FIRST, WINDOW_INTRA_FIRST), default=None)
+    _add_seed_option(p_block)
+    _add_load_options(p_block)
+    p_block.set_defaults(func=cmd_run_block)
 
-    p_sweep = sub.add_parser("run-sweep-block", help="execute one RQ4 sweep block (needs cluster; P2.2)")
+    p_sweep = sub.add_parser("run-sweep-block", help="execute one RQ4 sweep block (needs a cluster)")
     p_sweep.add_argument("--index", type=int, required=True)
-    p_sweep.set_defaults(func=cmd_execute_stub)
+    _add_seed_option(p_sweep)
+    _add_load_options(p_sweep, include_intra=False)
+    p_sweep.set_defaults(func=cmd_run_sweep_block)
 
-    p_pilot = sub.add_parser("run-pilot", help="execute pilot blocks (needs cluster; P2.2)")
+    p_pilot = sub.add_parser("run-pilot", help="execute pilot blocks 3-5 (needs a cluster; calibration only)")
     p_pilot.add_argument("--blocks", type=int, default=3)
-    p_pilot.set_defaults(func=cmd_execute_stub)
+    _add_seed_option(p_pilot)
+    _add_load_options(p_pilot)
+    p_pilot.set_defaults(func=cmd_run_pilot)
 
-    p_conf = sub.add_parser("run-confirmatory", help="execute frozen confirmatory blocks (needs cluster; P2.2)")
+    p_conf = sub.add_parser("run-confirmatory", help="execute frozen confirmatory blocks (needs a cluster)")
     p_conf.add_argument("--blocks", type=int, required=True)
-    p_conf.set_defaults(func=cmd_execute_stub)
+    p_conf.add_argument("--window-order", choices=(WINDOW_INTER_FIRST, WINDOW_INTRA_FIRST), default=None, help=argparse.SUPPRESS)
+    _add_seed_option(p_conf)
+    _add_load_options(p_conf)
+    p_conf.set_defaults(func=cmd_run_confirmatory)
 
     return parser
 
