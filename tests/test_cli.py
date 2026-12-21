@@ -1,7 +1,9 @@
 """Tests for bench.cli, the module entry point, and the official wrapper.
 
-No test in this file needs a Kubernetes cluster: execution subcommands must
-return EXIT_NOT_AVAILABLE (3) without touching anything.
+No test in this file needs a Kubernetes cluster: execution subcommands are
+exercised through the patched ``make_backend``/``make_runner`` factories and an
+in-memory ``FakeBackend``. Only ``calibrate-qps`` and ``parity-test`` remain
+P2.5 stubs that return EXIT_NOT_AVAILABLE (3) without touching anything.
 """
 
 from __future__ import annotations
@@ -15,21 +17,56 @@ import sys
 import tempfile
 import unittest
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import yaml
 
 from bench import __version__
-from bench.cli import EXIT_NOT_AVAILABLE, EXIT_OK, EXIT_USAGE, main
+from bench.cli import EXIT_FAILED, EXIT_NOT_AVAILABLE, EXIT_OK, EXIT_USAGE, main
+from bench.cluster import BackendUnavailable
 from bench.design import (
     WINDOW_INTER_FIRST,
     WINDOW_INTRA_FIRST,
+    assign_window_orders,
     plan_main_block,
     plan_sweep_block,
 )
 from bench.layout import write_json
 from bench.matrix import DEFAULT_MATRIX_PATH, REPO_ROOT, load_design
+from bench.runner import BackendError, Runner
+from bench.settings import RETRY_BACKOFF_SECONDS, WindowSettings
+
+try:  # ``unittest discover -s tests`` puts tests/ on sys.path
+    from test_runner import FakeBackend
+except ImportError:  # pragma: no cover - direct ``python -m unittest tests.test_cli``
+    from tests.test_runner import FakeBackend
+
+PILOT_LOADS = {"QPS_inter": 60, "QPS_intra": 40, "C_inter": 8, "C_intra": 4}
+
+# Short windows keep the in-memory block executions instantaneous while still
+# exercising every gate (G5 requires positive load and at least one sweep event).
+FAST_WINDOWS = WindowSettings(
+    warmup_seconds=0.5,
+    measurement_seconds=0.5,
+    quiescence_seconds=0.5,
+    quiescence_max_wait_seconds=1.0,
+    cooldown_seconds=0.0,
+    sweep_warmup_seconds=0.5,
+    sweep_min_events=1,
+)
+
+
+def load_args(loads: dict[str, Any] | None = None) -> tuple[str, ...]:
+    values = dict(PILOT_LOADS if loads is None else loads)
+    return (
+        "--qps-inter", str(values["QPS_inter"]),
+        "--qps-intra", str(values["QPS_intra"]),
+        "--c-inter", str(values["C_inter"]),
+        "--c-intra", str(values["C_intra"]),
+    )
 
 MINIMAL_COLUMNS = [
     "run_id",
@@ -378,44 +415,795 @@ class StatusCommandTests(unittest.TestCase):
             self.assertIn("valid=1 invalid=1 failed=1 pending=15", out)
 
 
+class ExecutionTestBase(unittest.TestCase):
+    """Patches the CLI factories with an in-memory backend and fast runner."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.design = load_design()
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.data = self.root / "data"
+        self.backend = FakeBackend(self.design)
+        self.make_backend_calls: list[tuple[Any, Any, Path]] = []
+        self.make_runner_calls: list[tuple[Any, ...]] = []
+        self.sleeps: list[float] = []
+        self.now_ns = 1_790_500_000_000_000_000
+        self.backend_factory_error: Exception | None = None
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def fake_make_backend(self, design: Any, settings: Any, *, repo_root: Path) -> Any:
+        self.make_backend_calls.append((design, settings, repo_root))
+        if self.backend_factory_error is not None:
+            raise self.backend_factory_error
+        return self.backend
+
+    def fake_make_runner(
+        self,
+        design: Any,
+        settings: Any,
+        backend: Any,
+        data_root_path: Path,
+        *,
+        git_commit: str = "",
+    ) -> Runner:
+        self.make_runner_calls.append((design, settings, backend, data_root_path, git_commit))
+        fast_settings = replace(settings, windows=FAST_WINDOWS)
+        return Runner(
+            design,
+            fast_settings,
+            backend,
+            data_root_path,
+            orchestrator_version="test-orch",
+            git_commit=git_commit,
+            clock=lambda: self.now_ns,
+            sleep=self.sleeps.append,
+        )
+
+    def run_exec(self, *argv: str) -> tuple[int, str, str]:
+        with (
+            mock.patch("bench.cli.make_backend", self.fake_make_backend),
+            mock.patch("bench.cli.make_runner", self.fake_make_runner),
+            mock.patch("bench.cli._git_commit", lambda: "deadbeef"),
+        ):
+            return run_cli("--repo-root", str(self.root), *argv)
+
+    def write_manifest(self, payload: dict[str, Any]) -> Path:
+        path = self.data / "metadata" / "experiment-manifest.json"
+        write_json(path, payload, overwrite=True)
+        return path
+
+    def write_frozen_manifest(self, **overrides: Any) -> Path:
+        payload: dict[str, Any] = {
+            "matrix_id": "v2-2x3",
+            "master_seed": "frozen-seed",
+            "loads": {
+                "QPS_inter": 75,
+                "QPS_intra": 55,
+                "C_inter": 10,
+                "C_intra": 5,
+                "r_ref_exec_per_s": 12,
+            },
+            "preregistration": {"version": "v1", "frozen": True},
+        }
+        payload.update(overrides)
+        return self.write_manifest(payload)
+
+    def read_block_plan(self, index: int, *, sweep: bool = False) -> dict[str, Any]:
+        family = "sweep" if sweep else "blocks"
+        path = self.data / "raw" / family / f"block-{index:03d}" / "block.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def read_json(self, path: Path) -> Any:
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
+class RunBlockPilotTests(ExecutionTestBase):
+    def test_pilot_block_derives_order_and_uses_cli_overrides(self) -> None:
+        code, out, err = self.run_exec(
+            "run-block", "--index", "2", "--blocks", "3", "--master-seed", "cli-seed",
+            "--qps-inter", "61", "--qps-intra", "41", "--c-inter", "9", "--c-intra", "5",
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "run-block")
+        self.assertEqual(payload["kind"], "pilot")
+        self.assertEqual(payload["data_root"], str(self.data))
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(payload["preflight"], {"cluster": True})
+        self.assertEqual(len(payload["blocks"]), 1)
+        block = payload["blocks"][0]
+        self.assertEqual(block["block_id"], "block-002")
+        self.assertEqual(block["status"], "completed")
+        self.assertEqual(len(block["runs"]), 6)
+        self.assertTrue(all(run["status"] == "valid" for run in block["runs"]))
+
+        expected_order = assign_window_orders(
+            range(1, 4), kind="pilot", master_seed="cli-seed"
+        )[2]
+        plan = self.read_block_plan(2)
+        self.assertEqual(plan["kind"], "pilot")
+        self.assertEqual(plan["block_index"], 2)
+        self.assertEqual(plan["master_seed"], "cli-seed")
+        self.assertEqual(plan["window_order"], expected_order)
+        self.assertEqual(plan["git_commit"], "deadbeef")
+        self.assertEqual(sorted(plan["case_order"]), sorted(self.design.case_ids))
+
+        design_arg, settings, repo_root = self.make_backend_calls[0]
+        self.assertEqual(design_arg.matrix_id, "v2-2x3")
+        self.assertEqual(repo_root, self.root)
+        self.assertEqual(settings.kind, "pilot")
+        self.assertEqual(settings.master_seed, "cli-seed")
+        self.assertFalse(settings.prereg_frozen)
+        self.assertIsNone(settings.manifest_path)
+        self.assertEqual(
+            settings.loads.to_dict(),
+            {
+                "QPS_inter": 61.0,
+                "QPS_intra": 41.0,
+                "C_inter": 9,
+                "C_intra": 5,
+                "r_ref_exec_per_s": 10.0,
+            },
+        )
+        self.assertIs(self.make_runner_calls[0][2], self.backend)
+        self.assertEqual(self.make_runner_calls[0][3], self.data)
+        self.assertEqual(self.make_runner_calls[0][4], "deadbeef")
+
+        self.assertEqual(self.backend.calls[0], ("preflight",))
+        self.assertEqual(self.backend.calls[-1], ("close",))
+        specs = self.backend.window_specs
+        self.assertEqual(
+            {(spec.window_id, spec.qps_target, spec.connections) for spec in specs},
+            {("inter", 61.0, 9), ("intra", 41.0, 5)},
+        )
+        self.assertEqual({spec.event_rate_target for spec in specs}, {10.0})
+        self.assertEqual({spec.warmup_seconds for spec in specs}, {0.5})
+
+    def test_pilot_block_explicit_window_order(self) -> None:
+        code, out, err = self.run_exec(
+            "run-block", "--index", "1", "--window-order", WINDOW_INTRA_FIRST,
+            "--master-seed", "s", *load_args(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(json.loads(out)["status"], "completed")
+        plan = self.read_block_plan(1)
+        self.assertEqual(plan["window_order"], WINDOW_INTRA_FIRST)
+        self.assertEqual(self.backend.window_specs[0].window_id, "intra")
+        self.assertEqual(self.backend.window_specs[0].order_in_run, 1)
+
+    def test_pilot_block_seed_from_manifest(self) -> None:
+        self.write_manifest({"master_seed": "manifest-seed"})
+        code, out, err = self.run_exec(
+            "run-block", "--index", "1", "--window-order", WINDOW_INTER_FIRST,
+            *load_args(),
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        plan = self.read_block_plan(1)
+        self.assertEqual(plan["master_seed"], "manifest-seed")
+        self.assertEqual(self.make_backend_calls[0][1].master_seed, "manifest-seed")
+
+    def test_pilot_block_usage_and_configuration_errors(self) -> None:
+        cases = [
+            (
+                ("run-block", "--index", "1", "--master-seed", "s", *load_args()),
+                "--blocks",
+            ),
+            (
+                ("run-block", "--index", "4", "--blocks", "3", "--master-seed", "s", *load_args()),
+                "outside",
+            ),
+            (("run-block", "--index", "0", "--master-seed", "s", *load_args()), "index"),
+            (
+                ("run-block", "--index", "1", "--window-order", WINDOW_INTER_FIRST, *load_args()),
+                "master seed",
+            ),
+            (
+                ("run-block", "--index", "1", "--window-order", WINDOW_INTER_FIRST,
+                 "--master-seed", "s"),
+                "missing calibrated loads",
+            ),
+            (
+                ("run-block", "--index", "1", "--window-order", WINDOW_INTER_FIRST,
+                 "--master-seed", "s", "--qps-inter", "0", "--qps-intra", "40",
+                 "--c-inter", "8", "--c-intra", "4"),
+                "QPS_inter",
+            ),
+            (
+                ("run-block", "--index", "1", "--window-order", WINDOW_INTER_FIRST,
+                 "--master-seed", "s", "--qps-inter", "60", "--qps-intra", "40",
+                 "--c-inter", "2.5", "--c-intra", "4"),
+                "C_inter",
+            ),
+        ]
+        for argv, needle in cases:
+            with self.subTest(argv=argv):
+                code, out, err = self.run_exec(*argv)
+                self.assertEqual(code, EXIT_USAGE)
+                self.assertEqual(out, "")
+                self.assertIn(needle, err)
+        self.assertEqual(self.make_backend_calls, [])
+        self.assertFalse(self.data.exists())
+
+
+class ConfirmatoryTests(ExecutionTestBase):
+    def test_run_block_confirmatory_uses_fresh_frozen_manifest(self) -> None:
+        self.write_frozen_manifest()
+        code, out, err = self.run_exec(
+            "run-block", "--index", "2", "--kind", "confirmatory", "--blocks", "4"
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "run-block")
+        self.assertEqual(payload["kind"], "confirmatory")
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(len(payload["blocks"]), 1)
+        block = payload["blocks"][0]
+        self.assertEqual(block["block_id"], "block-002")
+        self.assertEqual(block["status"], "completed")
+        self.assertTrue(all(run["status"] == "valid" for run in block["runs"]))
+
+        _, settings, repo_root = self.make_backend_calls[0]
+        self.assertEqual(repo_root, self.root)
+        self.assertEqual(settings.kind, "confirmatory")
+        self.assertEqual(settings.master_seed, "frozen-seed")
+        self.assertTrue(settings.prereg_frozen)
+        self.assertEqual(settings.manifest_path, self.data / "metadata" / "experiment-manifest.json")
+        self.assertEqual(
+            settings.loads.to_dict(),
+            {
+                "QPS_inter": 75.0,
+                "QPS_intra": 55.0,
+                "C_inter": 10,
+                "C_intra": 5,
+                "r_ref_exec_per_s": 12.0,
+            },
+        )
+        expected_order = assign_window_orders(
+            range(1, 5), kind="confirmatory", master_seed="frozen-seed"
+        )[2]
+        plan = self.read_block_plan(2)
+        self.assertEqual(plan["kind"], "confirmatory")
+        self.assertEqual(plan["block_index"], 2)
+        self.assertEqual(plan["master_seed"], "frozen-seed")
+        self.assertEqual(plan["window_order"], expected_order)
+        specs = self.backend.window_specs
+        self.assertEqual(
+            {(spec.window_id, spec.qps_target, spec.connections) for spec in specs},
+            {("inter", 75.0, 10), ("intra", 55.0, 5)},
+        )
+        self.assertEqual({spec.event_rate_target for spec in specs}, {12.0})
+        self.assertEqual(self.backend.calls[0], ("preflight",))
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+    def test_run_confirmatory_two_blocks(self) -> None:
+        self.write_frozen_manifest()
+        code, out, err = self.run_exec("run-confirmatory", "--blocks", "2")
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "run-confirmatory")
+        self.assertEqual(payload["kind"], "confirmatory")
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual([b["block_id"] for b in payload["blocks"]], ["block-001", "block-002"])
+        self.assertTrue(
+            all(run["status"] == "valid" for b in payload["blocks"] for run in b["runs"])
+        )
+        expected = assign_window_orders(range(1, 3), kind="confirmatory", master_seed="frozen-seed")
+        orders = []
+        for index in (1, 2):
+            plan = self.read_block_plan(index)
+            self.assertEqual(plan["kind"], "confirmatory")
+            self.assertEqual(plan["master_seed"], "frozen-seed")
+            self.assertEqual(plan["window_order"], expected[index])
+            orders.append(plan["window_order"])
+        self.assertEqual(
+            Counter(orders), Counter({WINDOW_INTER_FIRST: 1, WINDOW_INTRA_FIRST: 1})
+        )
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+    def test_run_confirmatory_four_blocks(self) -> None:
+        self.write_frozen_manifest()
+        code, out, err = self.run_exec("run-confirmatory", "--blocks", "4")
+        self.assertEqual(code, EXIT_OK, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(
+            [b["block_id"] for b in payload["blocks"]],
+            ["block-001", "block-002", "block-003", "block-004"],
+        )
+        expected = assign_window_orders(range(1, 5), kind="confirmatory", master_seed="frozen-seed")
+        orders = []
+        for index in range(1, 5):
+            plan = self.read_block_plan(index)
+            self.assertEqual(plan["window_order"], expected[index])
+            orders.append(plan["window_order"])
+        self.assertEqual(
+            Counter(orders), Counter({WINDOW_INTER_FIRST: 2, WINDOW_INTRA_FIRST: 2})
+        )
+        self.assertTrue(
+            all(run["status"] == "valid" for b in payload["blocks"] for run in b["runs"])
+        )
+
+    def test_confirmatory_cli_option_rejections(self) -> None:
+        cases = [
+            (
+                ("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2",
+                 "--window-order", WINDOW_INTER_FIRST),
+                "--window-order",
+            ),
+            (
+                ("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2",
+                 "--master-seed", "other"),
+                "--master-seed",
+            ),
+            (
+                ("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2",
+                 "--qps-inter", "60"),
+                "CLI load overrides",
+            ),
+            (
+                ("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2",
+                 "--qps-intra", "40"),
+                "CLI load overrides",
+            ),
+            (
+                ("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2",
+                 "--c-inter", "8"),
+                "CLI load overrides",
+            ),
+            (
+                ("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2",
+                 "--c-intra", "4"),
+                "CLI load overrides",
+            ),
+            (
+                ("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2",
+                 "--r-ref", "10"),
+                "CLI load overrides",
+            ),
+            (("run-confirmatory", "--blocks", "2", "--window-order", WINDOW_INTER_FIRST), "--window-order"),
+            (("run-confirmatory", "--blocks", "2", "--master-seed", "other"), "--master-seed"),
+            (("run-confirmatory", "--blocks", "2", "--qps-inter", "60"), "CLI load overrides"),
+            (("run-confirmatory", "--blocks", "2", "--r-ref", "10"), "CLI load overrides"),
+        ]
+        for argv, needle in cases:
+            with self.subTest(argv=argv):
+                code, out, err = self.run_exec(*argv)
+                self.assertEqual(code, EXIT_USAGE)
+                self.assertEqual(out, "")
+                self.assertIn(needle, err)
+        self.assertEqual(self.make_backend_calls, [])
+        self.assertFalse(self.data.exists())
+
+    def test_confirmatory_batch_size_rejections(self) -> None:
+        cases = [
+            (("run-block", "--index", "1", "--kind", "confirmatory"), "even --blocks"),
+            (("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "3"), "even"),
+            (("run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "0"), "even"),
+            (
+                ("run-block", "--index", "3", "--kind", "confirmatory", "--blocks", "2"),
+                "outside",
+            ),
+            (("run-confirmatory", "--blocks", "3"), "even"),
+            (("run-confirmatory", "--blocks", "0"), "even"),
+        ]
+        for argv, needle in cases:
+            with self.subTest(argv=argv):
+                code, out, err = self.run_exec(*argv)
+                self.assertEqual(code, EXIT_USAGE)
+                self.assertEqual(out, "")
+                self.assertIn(needle, err)
+        self.assertEqual(self.make_backend_calls, [])
+        self.assertFalse(self.data.exists())
+
+    def test_confirmatory_requires_frozen_manifest_and_loads(self) -> None:
+        # No manifest at all: the frozen master seed is missing first.
+        code, out, err = self.run_exec("run-confirmatory", "--blocks", "2")
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("master_seed", err)
+        self.assertIn("experiment-manifest.json", err)
+
+        code, out, err = self.run_exec(
+            "run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2"
+        )
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("master_seed", err)
+
+        # Manifest exists but the freeze marker is absent or wrong.
+        for preregistration in (
+            {"version": "v1", "frozen": False},
+            {"version": "v0", "frozen": True},
+            {"version": "v1"},
+            {},
+        ):
+            with self.subTest(preregistration=preregistration):
+                self.write_frozen_manifest(preregistration=preregistration)
+                code, out, err = self.run_exec("run-confirmatory", "--blocks", "2")
+                self.assertEqual((code, out), (EXIT_USAGE, ""))
+                self.assertIn("pre-registration v1", err)
+
+        self.write_frozen_manifest(preregistration={})
+        code, out, err = self.run_exec(
+            "run-block", "--index", "1", "--kind", "confirmatory", "--blocks", "2"
+        )
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("pre-registration v1", err)
+
+        # Frozen, but the master seed or loads are missing.
+        self.write_frozen_manifest(master_seed=None)
+        code, out, err = self.run_exec("run-confirmatory", "--blocks", "2")
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("master_seed", err)
+
+        self.write_frozen_manifest(
+            loads={"QPS_inter": 75, "QPS_intra": 55, "C_inter": 10}
+        )
+        code, out, err = self.run_exec("run-confirmatory", "--blocks", "2")
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("requires frozen loads", err)
+        self.assertIn("C_intra", err)
+
+        payload = {
+            "matrix_id": "v2-2x3",
+            "master_seed": "frozen-seed",
+            "preregistration": {"version": "v1", "frozen": True},
+        }
+        self.write_manifest(payload)
+        code, out, err = self.run_exec("run-confirmatory", "--blocks", "2")
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("QPS_inter", err)
+
+        # A matrix mismatch is also a configuration error.
+        self.write_frozen_manifest(matrix_id="v1-legacy")
+        code, out, err = self.run_exec("run-confirmatory", "--blocks", "2")
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("matrix_id", err)
+
+        self.assertEqual(self.make_backend_calls, [])
+        self.assertFalse((self.data / "raw").exists())
+
+
+class RunPilotTests(ExecutionTestBase):
+    def test_run_pilot_defaults_to_three_blocks(self) -> None:
+        code, out, err = self.run_exec("run-pilot", "--master-seed", "pilot-seed", *load_args())
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "run-pilot")
+        self.assertEqual(payload["kind"], "pilot")
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(
+            [b["block_id"] for b in payload["blocks"]],
+            ["block-001", "block-002", "block-003"],
+        )
+        self.assertTrue(
+            all(run["status"] == "valid" for b in payload["blocks"] for run in b["runs"])
+        )
+        expected = assign_window_orders(range(1, 4), kind="pilot", master_seed="pilot-seed")
+        for index in (1, 2, 3):
+            plan = self.read_block_plan(index)
+            self.assertEqual(plan["kind"], "pilot")
+            self.assertEqual(plan["master_seed"], "pilot-seed")
+            self.assertEqual(plan["window_order"], expected[index])
+        settings = self.make_runner_calls[0][1]
+        self.assertEqual(settings.kind, "pilot")
+        self.assertEqual(
+            settings.loads.to_dict(),
+            {
+                "QPS_inter": 60.0,
+                "QPS_intra": 40.0,
+                "C_inter": 8,
+                "C_intra": 4,
+                "r_ref_exec_per_s": 10.0,
+            },
+        )
+        self.assertEqual(self.backend.calls[0], ("preflight",))
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+    def test_run_pilot_four_blocks(self) -> None:
+        code, out, err = self.run_exec(
+            "run-pilot", "--blocks", "4", "--master-seed", "p4", *load_args()
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(len(payload["blocks"]), 4)
+        expected = assign_window_orders(range(1, 5), kind="pilot", master_seed="p4")
+        for index in range(1, 5):
+            plan = self.read_block_plan(index)
+            self.assertEqual(plan["window_order"], expected[index])
+            self.assertEqual(plan["master_seed"], "p4")
+
+    def test_run_pilot_batch_size_validation(self) -> None:
+        for blocks in ("2", "6", "0", "-1"):
+            with self.subTest(blocks=blocks):
+                code, out, err = self.run_exec(
+                    "run-pilot", "--blocks", blocks, "--master-seed", "s", *load_args()
+                )
+                self.assertEqual(code, EXIT_USAGE)
+                self.assertEqual(out, "")
+                self.assertIn("between 3 and 5", err)
+        self.assertEqual(self.make_backend_calls, [])
+        self.assertFalse(self.data.exists())
+
+    def test_run_pilot_requires_seed_and_loads(self) -> None:
+        code, out, err = self.run_exec("run-pilot", *load_args())
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("master seed", err)
+
+        code, out, err = self.run_exec("run-pilot", "--master-seed", "s")
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("missing calibrated loads", err)
+        self.assertEqual(self.make_backend_calls, [])
+
+    def test_pilot_batch_stops_after_first_failed_block(self) -> None:
+        for case_id in self.design.case_ids:
+            self.backend.fail_windows[(case_id, "inter")] = 3
+        code, out, err = self.run_exec(
+            "run-pilot", "--master-seed", "batch-fail", *load_args()
+        )
+        self.assertEqual(code, EXIT_FAILED)
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "run-pilot")
+        self.assertEqual(payload["status"], "failed")
+        self.assertEqual(len(payload["blocks"]), 1)
+        block = payload["blocks"][0]
+        self.assertEqual(block["block_id"], "block-001")
+        self.assertEqual(block["status"], "failed")
+        first = block["runs"][0]
+        self.assertEqual(first["status"], "invalid")
+        self.assertEqual(first["attempts_used"], 3)
+        self.assertEqual(first["failed_gates"], ["G5"])
+        self.assertTrue(all(run["status"] == "pending" for run in block["runs"][1:]))
+        self.assertFalse((self.data / "raw" / "blocks" / "block-002").exists())
+        self.assertFalse((self.data / "raw" / "blocks" / "block-003").exists())
+        plan = self.read_block_plan(1)
+        run_dir = self.data / "raw" / "blocks" / "block-001" / plan["runs"][0]["run_dir"]
+        record = self.read_json(run_dir / "run.json")
+        self.assertEqual(record["status"], "invalid")
+        self.assertEqual(record["attempts_used"], 3)
+        self.assertEqual(len(record["attempts"]), 3)
+        self.assertNotIn("archived_to", record["attempts"][2])
+        for attempt in (1, 2):
+            archive = run_dir / "attempts" / f"attempt-{attempt:02d}" / "run.json"
+            self.assertTrue(archive.is_file(), archive)
+        self.assertEqual(self.sleeps, [RETRY_BACKOFF_SECONDS, RETRY_BACKOFF_SECONDS])
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+
+class RunSweepBlockTests(ExecutionTestBase):
+    def test_sweep_block_executes_all_twelve_combinations(self) -> None:
+        code, out, err = self.run_exec(
+            "run-sweep-block", "--index", "1", "--master-seed", "sweep-seed",
+            "--qps-inter", "60", "--c-inter", "8",
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "run-sweep-block")
+        self.assertEqual(payload["kind"], "sweep")
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(len(payload["blocks"]), 1)
+        block = payload["blocks"][0]
+        self.assertEqual(block["block_id"], "block-001")
+        self.assertEqual(block["family"], "sweep")
+        self.assertEqual(block["status"], "completed")
+        self.assertEqual(len(block["runs"]), 12)
+        self.assertTrue(all(run["status"] == "valid" for run in block["runs"]))
+
+        plan = self.read_block_plan(1, sweep=True)
+        self.assertEqual(plan["kind"], "sweep")
+        self.assertEqual(plan["window_order"], "inter-only")
+        self.assertEqual(plan["master_seed"], "sweep-seed")
+        self.assertEqual(
+            {(run["case_id"], run["rate_exec_per_s"]) for run in plan["runs"]},
+            {
+                (case_id, rate)
+                for case_id in self.design.sweep_cases
+                for rate in self.design.sweep_rates
+            },
+        )
+        _, settings, _ = self.make_backend_calls[0]
+        self.assertEqual(settings.kind, "sweep")
+        self.assertEqual(
+            settings.loads.to_dict(),
+            {
+                "QPS_inter": 60.0,
+                "QPS_intra": 0.0,
+                "C_inter": 8,
+                "C_intra": 1,
+                "r_ref_exec_per_s": 10.0,
+            },
+        )
+        specs = self.backend.window_specs
+        self.assertEqual(len(specs), 12)
+        self.assertTrue(
+            all(
+                spec.phase == "sweep"
+                and spec.window_id == "inter"
+                and spec.topology == "inter-node"
+                and spec.order_in_run == 1
+                for spec in specs
+            )
+        )
+        self.assertTrue(
+            all(spec.qps_target == 60.0 and spec.connections == 8 for spec in specs)
+        )
+        self.assertEqual(
+            sorted({spec.event_rate_target for spec in specs}),
+            [float(rate) for rate in sorted(self.design.sweep_rates)],
+        )
+        # sweep_min_events=1 in FAST_WINDOWS: T(r) = max(0.5, ceil(1/r)) = 1 s.
+        self.assertEqual({spec.measurement_seconds for spec in specs}, {1.0})
+        self.assertEqual({spec.warmup_seconds for spec in specs}, {0.5})
+        self.assertEqual(self.backend.calls[0], ("preflight",))
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+    def test_sweep_block_requires_inter_loads_and_valid_index(self) -> None:
+        code, out, err = self.run_exec(
+            "run-sweep-block", "--index", "1", "--master-seed", "s"
+        )
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("missing calibrated loads", err)
+        self.assertIn("QPS_inter", err)
+
+        for index in ("0", "-1"):
+            with self.subTest(index=index):
+                code, out, err = self.run_exec(
+                    "run-sweep-block", "--index", index, "--master-seed", "s",
+                    "--qps-inter", "60", "--c-inter", "8",
+                )
+                self.assertEqual((code, out), (EXIT_USAGE, ""))
+                self.assertIn("index", err)
+        self.assertEqual(self.make_backend_calls, [])
+        self.assertFalse(self.data.exists())
+
+
+class PreflightAndFailureTests(ExecutionTestBase):
+    PILOT_BLOCK_ARGS = (
+        "run-block", "--index", "1", "--window-order", WINDOW_INTER_FIRST,
+        "--master-seed", "s",
+    )
+
+    def test_factory_unavailable_exits_3_without_touching_data(self) -> None:
+        self.backend_factory_error = BackendUnavailable("cluster unreachable")
+        code, out, err = self.run_exec(*self.PILOT_BLOCK_ARGS, *load_args())
+        self.assertEqual(code, EXIT_NOT_AVAILABLE)
+        self.assertEqual(out, "")
+        self.assertIn("cluster unreachable", err)
+        self.assertIn("no experiment was executed", err)
+        self.assertFalse(self.data.exists())
+        self.assertEqual(self.make_runner_calls, [])
+
+    def test_factory_backend_error_and_oserror_exit_1(self) -> None:
+        for error, needle in (
+            (BackendError("backend init failed"), "backend init failed"),
+            (OSError("cannot open kubeconfig"), "cannot open kubeconfig"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                self.make_backend_calls.clear()
+                self.backend_factory_error = error
+                code, out, err = self.run_exec(*self.PILOT_BLOCK_ARGS, *load_args())
+                self.assertEqual(code, EXIT_FAILED)
+                self.assertEqual(out, "")
+                self.assertIn(needle, err)
+                self.assertFalse(self.data.exists())
+                self.assertEqual(self.make_runner_calls, [])
+
+    def test_preflight_unavailable_exits_3_and_closes_backend(self) -> None:
+        def unavailable() -> dict[str, Any]:
+            raise BackendUnavailable("kubectl cannot reach the API server")
+
+        self.backend.preflight = unavailable  # type: ignore[method-assign]
+        code, out, err = self.run_exec(*self.PILOT_BLOCK_ARGS, *load_args())
+        self.assertEqual(code, EXIT_NOT_AVAILABLE)
+        self.assertEqual(out, "")
+        self.assertIn("no experiment was executed", err)
+        self.assertFalse(self.data.exists())
+        self.assertEqual(self.backend.calls, [("close",)])
+        self.assertEqual(self.make_runner_calls, [])
+
+    def test_preflight_errors_exit_1_and_close_backend(self) -> None:
+        for error, needle in (
+            (BackendError("prometheus is down"), "prometheus is down"),
+            (OSError("ssh binary missing"), "ssh binary missing"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                self.backend = FakeBackend(self.design)
+
+                def failing_preflight(err: Exception = error) -> dict[str, Any]:
+                    raise err
+
+                self.backend.preflight = failing_preflight  # type: ignore[method-assign]
+                code, out, err = self.run_exec(*self.PILOT_BLOCK_ARGS, *load_args())
+                self.assertEqual(code, EXIT_FAILED)
+                self.assertEqual(out, "")
+                self.assertIn("preflight failed", err)
+                self.assertIn(needle, err)
+                self.assertFalse(self.data.exists())
+                self.assertEqual(self.backend.calls, [("close",)])
+                self.assertEqual(self.make_runner_calls, [])
+
+    def test_orchestrator_error_exits_1_with_failed_summary(self) -> None:
+        self.backend.orchestrator_error_on_window = 1
+        code, out, err = self.run_exec(*self.PILOT_BLOCK_ARGS, *load_args())
+        self.assertEqual(code, EXIT_FAILED)
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "run-block")
+        self.assertEqual(payload["status"], "failed")
+        self.assertEqual(payload["blocks"], [])
+        self.assertIn("simulated orchestrator bug", err)
+        self.assertEqual(self.backend.calls[-1], ("close",))
+        plan = self.read_block_plan(1)
+        run_dir = self.data / "raw" / "blocks" / "block-001" / plan["runs"][0]["run_dir"]
+        record = self.read_json(run_dir / "run.json")
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["failure_class"], "orchestrator")
+        self.assertIn("RuntimeError", record["failure_reasons"][0])
+
+    def test_persistent_gate_failure_exits_1_and_archives_attempts(self) -> None:
+        for case_id in self.design.case_ids:
+            self.backend.fail_windows[(case_id, "inter")] = 3
+        code, out, err = self.run_exec(*self.PILOT_BLOCK_ARGS, *load_args())
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "failed")
+        self.assertEqual(len(payload["blocks"]), 1)
+        block = payload["blocks"][0]
+        self.assertEqual(block["status"], "failed")
+        self.assertEqual(block["runs"][0]["status"], "invalid")
+        self.assertEqual(block["runs"][0]["attempts_used"], 3)
+        self.assertEqual(block["runs"][0]["failed_gates"], ["G5"])
+        self.assertTrue(all(run["status"] == "pending" for run in block["runs"][1:]))
+        plan = self.read_block_plan(1)
+        run_dir = self.data / "raw" / "blocks" / "block-001" / plan["runs"][0]["run_dir"]
+        record = self.read_json(run_dir / "run.json")
+        self.assertEqual(record["status"], "invalid")
+        self.assertEqual(record["attempts_used"], 3)
+        self.assertEqual(len(record["attempts"]), 3)
+        self.assertEqual(record["attempts"][0]["archived_to"], "attempts/attempt-01")
+        self.assertEqual(record["attempts"][1]["archived_to"], "attempts/attempt-02")
+        self.assertNotIn("archived_to", record["attempts"][2])
+        for attempt in (1, 2):
+            archive = run_dir / "attempts" / f"attempt-{attempt:02d}" / "run.json"
+            self.assertTrue(archive.is_file(), archive)
+        self.assertFalse((run_dir / "attempts" / "attempt-03").exists())
+        self.assertEqual(self.sleeps, [RETRY_BACKOFF_SECONDS, RETRY_BACKOFF_SECONDS])
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+
 class ExecuteStubTests(unittest.TestCase):
+    """Only the P2.5 calibration/parity commands are still stubs."""
+
     def assert_stub(self, *argv: str) -> None:
         code, out, err = run_cli(*argv)
         self.assertEqual(code, EXIT_NOT_AVAILABLE, err)
         self.assertEqual(out, "")
-        self.assertIn("Phase 2.2", err)
+        self.assertIn("P2.5", err)
         self.assertIn("no experiment was executed", err)
 
-    def test_execution_commands_return_not_available(self) -> None:
-        self.assert_stub("run-block", "--index", "1")
-        self.assert_stub("run-block", "--index", "3", "--kind", "confirmatory", "--blocks", "6")
-        self.assert_stub("run-sweep-block", "--index", "1")
-        self.assert_stub("run-pilot")
-        self.assert_stub("run-pilot", "--blocks", "4")
-        self.assert_stub("run-confirmatory", "--blocks", "2")
-        self.assert_stub("run-confirmatory", "--blocks", "6")
+    def test_p25_commands_return_not_available(self) -> None:
         self.assert_stub("calibrate-qps", "--topology", "inter")
         self.assert_stub("calibrate-qps", "--topology", "intra")
         self.assert_stub("parity-test")
         self.assert_stub("parity-test", "--case", "falco")
         self.assert_stub("parity-test", "--case", "np-tetragon")
 
-    def test_execution_validation_errors(self) -> None:
-        cases = [
-            (("run-block", "--index", "0"), "index"),
-            (("run-sweep-block", "--index", "-1"), "index"),
-            (("run-confirmatory", "--blocks", "3"), "even"),
-            (("run-confirmatory", "--blocks", "0"), "even"),
-            (("parity-test", "--case", "base"), "runtime case"),
-            (("parity-test", "--case", "np"), "runtime case"),
-            (("parity-test", "--case", "A"), "runtime case"),
-        ]
-        for argv, needle in cases:
-            with self.subTest(argv=argv):
-                code, out, err = run_cli(*argv)
+    def test_p25_command_validation_errors(self) -> None:
+        for case_id in ("base", "np", "A"):
+            with self.subTest(case=case_id):
+                code, out, err = run_cli("parity-test", "--case", case_id)
                 self.assertEqual(code, EXIT_USAGE)
                 self.assertEqual(out, "")
-                self.assertIn(needle, err)
+                self.assertIn("runtime case", err)
 
 
 class AnalyzeCommandTests(unittest.TestCase):

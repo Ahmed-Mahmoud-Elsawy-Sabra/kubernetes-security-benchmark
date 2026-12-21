@@ -137,7 +137,7 @@ A run is **invalid** (not an outlier) if any gate G1–G6 fails; every invalid r
 | Phase | Content | State |
 | --- | --- | --- |
 | **1. Research redesign** | Title, RQs, hypotheses, estimands, research design (`docs/research-design.md`), experimental protocol (`docs/experimental-protocol.md`), pre-registration v0, `matrix.yaml` | **Done** (published; related work and threats-to-validity documents still planned) |
-| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | **In progress** (P2.1 core harness in `bench/` with offline tests; cluster runner, manifests and runtime configuration next) |
+| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | **In progress** (P2.1 core harness and P2.2 runner/gates/cluster backend in `bench/` with offline tests; manifests, scripts and runtime configuration next) |
 | **3. Pilot experiments** | 3–5 blocks; calibration of `QPS_inter`, `QPS_intra`, `C_inter`, `C_intra`, `R_ref`, sweep levels, window lengths; estimate interaction variance | Planned |
 | **4. Pre-registration v1 & full experiments** | Freeze SESOI and sample size from pilot; confirmatory randomized blocks; archive raw data | Planned |
 | **5. Analysis & publication** | Statistical analysis, figures, paper, Zenodo artifact | Planned |
