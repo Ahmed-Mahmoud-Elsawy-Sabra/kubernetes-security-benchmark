@@ -1,0 +1,93 @@
+# Runtime event generator (protocol §6): long-lived Deployment in tenant-a
+# pinned to worker-1. The program is mounted from the probe-generator-code
+# ConfigMap created by scripts/deploy-tenants.sh from
+# manifests/workloads/probe-generator/probe_generator.py.
+# No liveness probe: a restart during a measurement window would invalidate it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe-generator
+  namespace: tenant-a
+  labels:
+    app: probe-generator
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: probe-generator
+  template:
+    metadata:
+      labels:
+        app: probe-generator
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker-1
+      containers:
+        - name: probe-generator
+          image: python:3.13-slim
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/python", "-u", "/opt/probe-generator/probe_generator.py"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: PROBE_GENERATOR_PORT
+              value: "8080"
+            - name: PROBE_GENERATOR_LOG_DIR
+              value: /var/log/probe-generator
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 512Mi
+          volumeMounts:
+            - name: probe-generator-code
+              mountPath: /opt/probe-generator
+              readOnly: true
+            - name: generator-logs
+              mountPath: /var/log/probe-generator
+      volumes:
+        - name: probe-generator-code
+          configMap:
+            name: probe-generator-code
+        - name: generator-logs
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: probe-generator
+  namespace: tenant-a
+  labels:
+    app: probe-generator
+spec:
+  selector:
+    app: probe-generator
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

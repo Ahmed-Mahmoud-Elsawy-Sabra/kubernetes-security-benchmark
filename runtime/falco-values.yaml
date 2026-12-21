@@ -1,11 +1,58 @@
+# Matched-scope Falco configuration (candidate; frozen in pre-registration v1).
+# Observation only: no response actions, no Falcosidekick, no enforcement.
+#
+# - modern eBPF driver on every node;
+# - JSON alerts on stdout only (lifecycle logs to stderr, syslog disabled);
+# - the default ruleset is not loaded: rules_files contains only /etc/falco/rules.d,
+#   which is where the chart mounts customRules (research-runtime.yaml);
+# - falcoctl artifact installation/follow are disabled so no external ruleset or
+#   plugin is fetched into /etc/falco (Falco >= 0.38 uses the plural `rules_files`).
 driver:
   kind: modern_ebpf
+
+falco:
+  rules_files:
+    - /etc/falco/rules.d
+  priority: debug
+  json_output: true
+  json_include_output_property: true
+  json_include_output_fields_property: true
+  json_include_tags_property: true
+  buffered_outputs: false
+  time_format_iso_8601: true
+  stdout_output:
+    enabled: true
+  syslog_output:
+    enabled: false
+  file_output:
+    enabled: false
+  http_output:
+    enabled: false
+  program_output:
+    enabled: false
+  log_stderr: true
+  log_syslog: false
+  webserver:
+    enabled: true
+
+falcoctl:
+  artifact:
+    install:
+      enabled: false
+    follow:
+      enabled: false
+
+falcosidekick:
+  enabled: false
+
+responseActions:
+  enabled: false
 
 customRules:
   research-runtime.yaml: |-
     - rule: Research Python Runtime Probe
-      desc: Detect execution of Python in the dedicated Kubernetes research test pod.
-      condition: evt.type = execve and proc.name in (python, python3, python3.13) and container
-      output: "Research runtime probe detected (proc=%proc.name cmd=%proc.cmdline container=%container.name namespace=%k8s.ns.name)"
+      desc: Observation-only detection of the scoped Python interpreter execve in a container.
+      condition: evt.type = execve and evt.dir = < and proc.exepath = "/usr/local/bin/python" and container
+      output: "Research Python Runtime Probe (cmd=%proc.cmdline exe=%proc.exepath container=%container.name namespace=%k8s.ns.name)"
       priority: NOTICE
       tags: [research, runtime, kubernetes]

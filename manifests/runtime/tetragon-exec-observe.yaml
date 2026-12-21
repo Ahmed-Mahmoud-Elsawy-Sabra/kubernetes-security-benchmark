@@ -1,10 +1,21 @@
-# Observation-only policy: emits execve events; it does not block processes.
-# Apply only after the Tetragon DaemonSet and CRD are ready.
+# Observation-only TracingPolicy: emits execve events for the scoped
+# interpreter path and never blocks or signals processes.
+# Apply only after the Tetragon DaemonSet and TracingPolicy CRD are ready.
+# The policy name matches bench.detections.DEFAULT_TETRAGON_POLICY and G6.
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
 metadata:
-  name: research-exec-observe
+  name: research-python-exec-observe
 spec:
   kprobes:
     - call: "sys_execve"
       syscall: true
+      args:
+        - index: 0
+          type: "string"
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: "Equal"
+              values:
+                - "/usr/local/bin/python"
