@@ -1,20 +1,38 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
+
 require_cluster
+find_python
 
+GENERATOR_SOURCE="${REPO_ROOT}/manifests/workloads/probe-generator/probe_generator.py"
+[[ -f "$GENERATOR_SOURCE" ]] || die "Missing generator program: ${GENERATOR_SOURCE}"
+
+log "Applying tenant namespaces and workloads."
 kubectl apply -f "${REPO_ROOT}/manifests/networkpolicy/namespaces.yaml"
-for ns in tenant-a tenant-b tenant-c; do
-  log "Deploying web service and client in ${ns}."
-  kubectl apply -n "$ns" -f "${REPO_ROOT}/manifests/workloads/tenant-workloads.yaml"
-done
-kubectl apply -f "${REPO_ROOT}/manifests/workloads/runtime-tester.yaml"
+kubectl create configmap probe-generator-code \
+  -n tenant-a \
+  --from-file=probe_generator.py="${GENERATOR_SOURCE}" \
+  --dry-run=client -o yaml \
+  | kubectl apply -f -
+kubectl apply -f "${REPO_ROOT}/manifests/workloads/tenant-workloads.yaml"
+kubectl apply -f "${REPO_ROOT}/manifests/workloads/probe-generator.yaml"
 
-for ns in tenant-a tenant-b tenant-c; do
-  kubectl rollout status deployment/web -n "$ns" --timeout=5m
-  kubectl wait --for=condition=Ready pod/test-client -n "$ns" --timeout=5m
+DEPLOYMENTS=(
+  "tenant-a/web-w1"
+  "tenant-a/web-w2"
+  "tenant-a/probe-generator"
+  "tenant-b/web"
+  "tenant-b/test-client"
+  "tenant-c/web"
+  "tenant-c/test-client"
+)
+for entry in "${DEPLOYMENTS[@]}"; do
+  namespace="${entry%%/*}"
+  name="${entry##*/}"
+  kubectl rollout status "deployment/${name}" -n "$namespace" --timeout=5m
 done
-kubectl rollout status deployment/runtime-tester -n tenant-a --timeout=5m
-log "Tenant workloads are ready."
+
+log "Tenant workloads are ready. Fortio runs as per-window Jobs; manifests/workloads/fortio-client.yaml is a template only."

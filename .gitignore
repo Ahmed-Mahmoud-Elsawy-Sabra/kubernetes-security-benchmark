@@ -1,5 +1,7 @@
 /.env
-/results/
+data/raw/
+data/processed/
+data/metadata/
 *.log
 *.tmp
 __pycache__/

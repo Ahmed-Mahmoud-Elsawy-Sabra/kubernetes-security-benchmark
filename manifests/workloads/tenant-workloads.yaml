@@ -1,9 +1,134 @@
+# Long-lived tenant workloads (protocol §2.1). Placement is deterministic via
+# nodeSelector; tenant-b/c web and test-client pods share worker-2 (F4).
+# Fortio is not a long-lived Deployment: it runs as a per-window Job pinned to
+# worker-1 (see bench/cluster.py and manifests/workloads/fortio-client.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-w1
+  namespace: tenant-a
+  labels:
+    app: web-w1
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: web-w1
+  template:
+    metadata:
+      labels:
+        app: web-w1
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker-1
+      containers:
+        - name: nginx
+          image: nginx:1.27.5-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 12
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-w1
+  namespace: tenant-a
+  labels:
+    app: web-w1
+spec:
+  selector:
+    app: web-w1
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-w2
+  namespace: tenant-a
+  labels:
+    app: web-w2
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: web-w2
+  template:
+    metadata:
+      labels:
+        app: web-w2
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker-2
+      containers:
+        - name: nginx
+          image: nginx:1.27.5-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 12
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-w2
+  namespace: tenant-a
+  labels:
+    app: web-w2
+spec:
+  selector:
+    app: web-w2
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: web
+  namespace: tenant-b
+  labels:
+    app: web
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: web
@@ -12,12 +137,22 @@ spec:
       labels:
         app: web
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker-2
       containers:
         - name: nginx
           image: nginx:1.27.5-alpine
           ports:
             - name: http
               containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 12
           resources:
             requests:
               cpu: 50m
@@ -30,6 +165,9 @@ apiVersion: v1
 kind: Service
 metadata:
   name: web
+  namespace: tenant-b
+  labels:
+    app: web
 spec:
   selector:
     app: web
@@ -38,22 +176,140 @@ spec:
       port: 80
       targetPort: http
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: test-client
+  namespace: tenant-b
   labels:
     app: test-client
 spec:
-  restartPolicy: Always
-  containers:
-    - name: busybox
-      image: busybox:1.36.1
-      command: ["sh", "-c", "sleep 31536000"]
-      resources:
-        requests:
-          cpu: 10m
-          memory: 16Mi
-        limits:
-          cpu: 100m
-          memory: 64Mi
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: test-client
+  template:
+    metadata:
+      labels:
+        app: test-client
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker-2
+      containers:
+        - name: busybox
+          image: busybox:1.36.1
+          command: ["sh", "-c", "sleep 31536000"]
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "true"]
+            initialDelaySeconds: 1
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 12
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: tenant-c
+  labels:
+    app: web
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker-2
+      containers:
+        - name: nginx
+          image: nginx:1.27.5-alpine
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 12
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: tenant-c
+  labels:
+    app: web
+spec:
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-client
+  namespace: tenant-c
+  labels:
+    app: test-client
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: test-client
+  template:
+    metadata:
+      labels:
+        app: test-client
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker-2
+      containers:
+        - name: busybox
+          image: busybox:1.36.1
+          command: ["sh", "-c", "sleep 31536000"]
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "true"]
+            initialDelaySeconds: 1
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 12
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi

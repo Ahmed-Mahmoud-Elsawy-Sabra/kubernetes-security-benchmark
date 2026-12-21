@@ -96,15 +96,15 @@ For throughput (secondary; higher is better) the direction of interpretation rev
 
 The **intra-node p95** is analyzed with the same contrasts and decision rule as a **secondary estimand**. Because `QPS_inter` and `QPS_intra` are calibrated separately, absolute latencies are never compared across topologies; every comparison is within a topology against its own `base`.
 
-## Measurement stack (planned)
+## Measurement stack
 
 | Instrument | Purpose |
 | --- | --- |
-| **Fortio** (in-cluster pod on worker-1) | Topology-specific fixed-QPS open-loop HTTP: `QPS_inter` for the inter-node window (primary) and `QPS_intra` for the intra-node window (secondary), each 60% of `base` capacity calibrated separately per topology. Windows run sequentially, never concurrently. |
+| **Fortio** (per-window Kubernetes Job pinned to worker-1) | Topology-specific fixed-QPS open-loop HTTP: `QPS_inter` for the inter-node window (primary) and `QPS_intra` for the intra-node window (secondary), each 60% of `base` capacity calibrated separately per topology. A fresh Job is created for warm-up and measurement of every window and deleted after its logs are read; windows run sequentially, never concurrently. |
 | **Probe generator** (in-cluster pod on worker-1) | Executes `/usr/local/bin/python` with a unique nonce per event at a controlled open-loop rate (`R_ref`); runs during warm-up and measurement of both windows in all six cases; provides ground-truth emission timestamps. |
 | **Prometheus + node_exporter + cAdvisor** | Time-series CPU and memory for security agents, nodes, and pods over the measurement window (replaces `kubectl top` as evidence). |
 | **JSON event parsers** | Parse Falco and Tetragon JSON output; compute detection latency, event loss, TP/FP/FN/TN against generator ground truth. |
-| **Snapshot collector** (`collect-snapshot.sh`, kept and extended) | Versions, image digests, Helm releases, and cluster state per run. |
+| **Snapshot collector** (`collect-snapshot.sh`, retained and extended) | Per-run inventory: versions, image digests, Helm releases/values/manifests, placement, endpoints, NetworkPolicies, chrony offsets, CPU governor/turbo/mitigations, pod MTU, and cluster state. |
 | **chrony** | Clock synchronization across nodes; offset logged on every run. |
 | **`bpftool`** (exploratory sub-study only) | Per-program eBPF `run_time` / `run_cnt` with `kernel.bpf_stats_enabled=1`, enabled identically across the sub-study runs only. |
 
@@ -137,7 +137,7 @@ A run is **invalid** (not an outlier) if any gate G1–G6 fails; every invalid r
 | Phase | Content | State |
 | --- | --- | --- |
 | **1. Research redesign** | Title, RQs, hypotheses, estimands, research design (`docs/research-design.md`), experimental protocol (`docs/experimental-protocol.md`), pre-registration v0, `matrix.yaml` | **Done** (published; related work and threats-to-validity documents still planned) |
-| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | **In progress** (P2.1 core harness and P2.2 runner/gates/cluster backend in `bench/` with offline tests; manifests, scripts and runtime configuration next) |
+| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | **In progress** (P2.1 core harness, P2.2 runner/gates/cluster backend, and P2.3 manifests/scripts/runtime configuration with offline tests; monitoring, calibration/parity, and pre-pilot review next) |
 | **3. Pilot experiments** | 3–5 blocks; calibration of `QPS_inter`, `QPS_intra`, `C_inter`, `C_intra`, `R_ref`, sweep levels, window lengths; estimate interaction variance | Planned |
 | **4. Pre-registration v1 & full experiments** | Freeze SESOI and sample size from pilot; confirmatory randomized blocks; archive raw data | Planned |
 | **5. Analysis & publication** | Statistical analysis, figures, paper, Zenodo artifact | Planned |
@@ -165,19 +165,20 @@ kubernetes-security-benchmark/
 ├── bench/                             # orchestrator core: matrix, design, layout, parsers, stats, CLI
 ├── tests/                             # unit tests: python -m unittest discover -s tests
 ├── infrastructure/                    # planned: terraform/, ansible/, kubernetes/
-├── manifests/                         # cilium/, network-policies/, falco/, tetragon/, workloads/
-├── runtime/                           # Falco values, Tetragon policy (being refactored)
+├── manifests/                         # network policies, tenant workloads, runtime policy
+├── runtime/                           # pinned Falco values and Tetragon observation policy
 ├── scripts/                           # setup-cluster.sh, configure-case.sh, run-experiment.sh, ...
 ├── monitoring/                        # planned: prometheus/, grafana/
 ├── analysis/                          # analyze.py, detection_parser.py (statistical_analysis.py, visualize_results.py planned)
 ├── data/
+│   ├── templates/                     # tracked CSV schemas (data/templates/) for windows.csv and run metadata
 │   ├── raw/                           # planned; gitignored; archived on release
-│   ├── metadata/
+│   ├── metadata/                      # planned; gitignored (experiment manifest and freeze marker)
 │   └── processed/
 └── .github/workflows/                 # planned: lint (shellcheck, yamllint, kubeconform)
 ```
 
-> Legacy scaffold scripts remain in place until Phase 2 refactoring. They are migrated, not deleted wholesale; `collect-snapshot.sh` is retained and extended.
+> Legacy scaffold scripts are migrated, not deleted wholesale: `collect-snapshot.sh` is retained and extended, while the legacy A–E scripts and Calico assets are removed with a documented decision in `docs/migration-plan.md`.
 
 ## Related work and positioning (preliminary)
 
@@ -200,7 +201,7 @@ Calico comparisons; Cilium L7 (`CiliumNetworkPolicy`); WireGuard/IPsec encryptio
 
 ## Safety
 
-All workloads and probes are benign. No attack tooling is included or executed. Experimental policies are applied only to disposable lab clusters. The destructive Tetragon example (`manifests/runtime/tetragon-block-python.example.yaml`) is excluded from every benchmark case.
+All workloads and probes are benign. No attack tooling is included or executed. Experimental policies are applied only to disposable lab clusters. The only Tetragon policy shipped here (`manifests/runtime/tetragon-exec-observe.yaml`) is observation-only: it selects `/usr/local/bin/python` executions and has no `matchActions`, so it cannot block or signal a process. The destructive legacy `Sigkill` example is deleted.
 
 ## License
 

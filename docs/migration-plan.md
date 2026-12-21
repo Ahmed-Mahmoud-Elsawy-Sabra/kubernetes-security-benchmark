@@ -26,6 +26,7 @@ Where this document and those five disagree, the five win and this document is w
 | 2026-12-20 | PR #1 merged: `README.md` rewritten; `docs/research-design.md`, `docs/experimental-protocol.md`, `docs/preregistration.md`, `experiments/matrix.yaml` added | `205b4a0` |
 | 2026-12-20 | PR #2: Phase 2 foundation P2.1 — this document, `bench/` package, `tests/` (82 unit tests), `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`, README status/layout update | PR #2 |
 | 2026-12-21 | PR #3: Phase 2.2 — experiment settings/manifest resolution, validity gates G1–G6, Prometheus client/queries, per-run state machine with archival/retry/resume, Kubernetes `ClusterBackend`, wired CLI execution subcommands, CLI execution tests (271 offline tests pass) | PR #3 |
+| 2026-12-21 | PR #4: Phase 2.3 — Cilium-only setup scripts, tenant/probe-generator/Fortio manifests, matched-scope Falco values and observation-only Tetragon policy, case reconciliation (`configure-case.sh`), G2 probes, runtime log capture, extended snapshot collector, data templates, legacy deletions, offline script/manifest/generator tests | PR #4 |
 
 ### 1.2 State of each part of the repository
 
@@ -33,14 +34,15 @@ Where this document and those five disagree, the five win and this document is w
 | --- | --- | --- |
 | Five authoritative documents | Yes, at `205b4a0` | Published, byte-identical to the local handoff bundle |
 | `experiments/matrix.yaml` | Yes | Validated (`v2-2x3`, 6 cases, 2 interactions, 7 secondary contrasts) |
-| Legacy shell scripts (`scripts/*.sh`) | Yes, still A–E logic | **Superseded**, to be migrated in Phase 2 (see §3) |
-| Legacy manifests (`manifests/**`) | Yes, includes Calico and Tetragon enforcement example | **Superseded**, migrated/removed in Phase 2 (see §3) |
-| Legacy runtime config (`runtime/falco-values.yaml`) | Yes | **Superseded** by matched-scope configuration |
-| Legacy analysis (`analysis/summarize.py`) | Yes | **Superseded** by interaction analysis |
-| Legacy data templates (`data/*.csv`) | Yes | **Superseded** by protocol §12 schemas |
+| Legacy shell scripts (`scripts/*.sh`) | Yes, still A–E logic on `main` | **Superseded and rewritten** in PR #4 (see §3, §4.4); legacy A–E/Calico/wrk/iperf3 scripts removed |
+| Legacy manifests (`manifests/**`) | Yes, includes Calico and Tetragon enforcement example | **Superseded and replaced** in PR #4; Calico, runtime-tester and Sigkill example removed |
+| Legacy runtime config (`runtime/falco-values.yaml`) | Yes | **Superseded** in PR #4 by matched-scope observation-only configuration |
+| Legacy analysis (`analysis/summarize.py`) | Yes | **Removed** in PR #4; superseded by `analysis/analyze.py` |
+| Legacy data templates (`data/*.csv`) | Yes | **Removed** in PR #4; replaced by `data/templates/*.csv` matching protocol §12.2 |
 | `docs/related-work.md`, `docs/threats-to-validity.md`, `docs/deviations.md` | No | Planned; not Phase 2 blockers |
-| Orchestrator core + cluster adapters (`bench/`, `tests/`, `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`) | Yes (PR #2, PR #3) | P2.1 + P2.2 done: offline commands (`validate`, `plan-block`, `status`, `analyze`) and execution subcommands wired through the runner/cluster backend; 271 offline tests pass. Live cluster path not yet exercised; legacy scripts/manifests still in place until P2.3 |
-| Monitoring stack (`monitoring/`) | No | Phase 2 (planned) |
+| Orchestrator core + cluster adapters (`bench/`, `tests/`, `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`) | Yes (PR #2, PR #3) | P2.1 + P2.2 done: offline commands (`validate`, `plan-block`, `status`, `analyze`) and execution subcommands wired through the runner/cluster backend; live cluster path not yet exercised |
+| Manifests, scripts, runtime config, generator program, data templates | Yes (PR #4) | P2.3 implemented with offline tests; live testbed validation of reconciliation/probes/snapshot still pending (no live cluster available) |
+| Monitoring stack (`monitoring/`) | No | Phase 2 (planned, P2.4) |
 | Pilot data / confirmatory data / results / paper | No | Not started; must not exist before their phases |
 
 ---
@@ -219,7 +221,7 @@ All deleted files remain available at tag `v0.1.0-scaffold`
 | **P2.0** | Design reconciliation: consistency review, migration table, this document | Review recorded; open items listed for v1 | **Done** (this document) |
 | **P2.1** | Core harness package `bench/`: matrix loader, block design, data layout, Fortio parser, generator/detection parsers, estimands and inference, CLI wrapper `scripts/run-experiment.sh`; unit tests | Tests pass; `validate`, `plan-block`, `status` work without a cluster; analysis reproduces the prereg formulas on synthetic inputs | **Done** (PR #2; 82 unit tests pass) |
 | **P2.2** | Cluster adapters and per-run state machine (`run-block`, retries, `run.json`/`block.json`, gates G1–G6 wiring) | Dry-run state machine tests pass; gate evaluation covered by unit tests; execution path requires a live cluster (not yet exercised) | **Done** (PR #3; 271 offline tests pass incl. 166 tests across `test_settings`/`test_gates`/`test_prometheus`/`test_runner`/`test_cluster` and 23 new CLI execution tests; live cluster path deferred to P2.3/P2.4) |
-| **P2.3** | Environment and workload validation: Cilium-only setup, manifests, `configure-case.sh`, new workloads, runtime matched-scope config, G1/G2/G6/G3 probes | On a live testbed: `base` and `np` reconcile; all six cases pass G1/G2/G6; runtime cases pass G3 | Planned |
+| **P2.3** | Environment and workload validation: Cilium-only setup, manifests, `configure-case.sh`, new workloads, runtime matched-scope config, G1/G2/G6/G3 probes | On a live testbed: `base` and `np` reconcile; all six cases pass G1/G2/G6; runtime cases pass G3 | **Implemented** (PR #4; offline tests pass; live-testbed validation pending — no live cluster available) |
 | **P2.4** | Measurement pipeline: Fortio windows, generator, Prometheus queries, snapshot collector, collection and parsing into `data/raw` | On a live testbed: one full run of each case produces complete raw artifacts and valid `run.json` | Planned |
 | **P2.5** | Calibration/parity tooling: QPS ladder (`calibrate-qps`), parity test (`parity-test`), sweep runner | Ladder and parity commands run end-to-end on `base`/runtime cases; parity yields exactly one attributed record per probe | Planned |
 | **P2.6** | Pre-pilot review: reproducibility check, schema validation, documentation updates | User approval before any pilot block | Planned |
@@ -278,7 +280,7 @@ are **candidates** frozen in preregistration v1.
 | Retry policy | `max_attempts = 3` (1 initial + 2 retries), backoff `30` s | failed attempts archived under `attempts/attempt-<nn>/` |
 | Cooldown after run | `30` s | backend failure during cooldown is recorded as a warning, not fatal |
 
-#### Generator HTTP and log contract (implemented in P2.4)
+#### Generator HTTP and log contract (implemented in P2.3)
 
 - `POST /run`: stream mode `{"mode":"stream","run_id","block_id","case_id","window_id","topology","rate"}`; validity mode `{"mode":"validity","run_id","count","interval_s"}`. Warm-up uses the same `window_id` with suffix `-warmup`.
 - `POST /stop` returns the generator to idle; `GET /status` returns `{"state","mode","done"}` and must switch state **before** responding to `/run`; `GET /healthz` is the liveness endpoint.
@@ -299,3 +301,56 @@ are **candidates** frozen in preregistration v1.
 - `run-sweep-block`: accepts only inter-node load flags (`--qps-inter`, `--c-inter`, `--r-ref`) and a seed; sweep window duration `T(r) = max(measurement_seconds, ceil(sweep_min_events / r))`.
 - Output is JSON `{"command","kind","data_root","status","preflight","blocks"}`; exit `0` only when every invoked block completed, and the batch stops after the first non-completed block. `RunnerError`/`BackendError`/`OSError` during the block loop → exit `1`; `BackendUnavailable` from the backend factory or `preflight()` → message on stderr ("no experiment was executed"), exit `3`, no data directory created; other `BackendError`/`OSError` from the factory or `preflight()` → exit `1`. `backend.close()` runs in `finally`.
 - `calibrate-qps` and `parity-test` remain P2.5 stubs (exit `3`, message mentions P2.5 and "no experiment was executed"); `parity-test --case` rejects non-runtime cases with exit `2`.
+
+### 4.4 P2.3 implementation record (candidate manifests, scripts, generator)
+
+Implemented in PR #4: Cilium-only setup scripts, tenant/probe-generator/Fortio
+manifests, matched-scope runtime configuration, case reconciliation, G2
+connectivity probes, runtime log capture, the extended snapshot collector,
+data templates, and legacy deletions. All values below are **candidates**
+frozen in pre-registration v1. No live Kubernetes cluster was available, so
+the live testbed path is implemented but not yet exercised.
+
+#### Runtime configuration
+
+- Falco chart `9.2.2` (`runtime/falco-values.yaml`): `modern_ebpf` driver; `falco.rules_files: ["/etc/falco/rules.d"]` (the chart mounts `customRules` there; the plural key is required by Falco >= 0.38); JSON output with JSON fields/tags, unbuffered, ISO-8601 timestamps; stdout only (syslog/file/http/program outputs disabled); webserver enabled; `falcoctl.artifact.install.enabled=false` and `falcoctl.artifact.follow.enabled=false`; `falcosidekick.enabled=false`; `responseActions.enabled=false`. Single custom rule `Research Python Runtime Probe` (matches `bench.detections.DEFAULT_FALCO_RULE`): `evt.type = execve and evt.dir = < and proc.exepath = "/usr/local/bin/python" and container`, output includes `%proc.cmdline`. Chart 9.2.2 rejects `falco.grpc`/`falco.grpc_output` (removed keys); they are intentionally absent.
+- Tetragon chart `1.8.0` policy `manifests/runtime/tetragon-exec-observe.yaml`: `TracingPolicy` name `research-python-exec-observe` (matches `bench.detections.DEFAULT_TETRAGON_POLICY` and G6); kprobe `sys_execve` with `syscall: true`, selector `matchArgs` index 0 `Equal` `/usr/local/bin/python`, no `matchActions` (Post/observe only, never blocks). Live-test caveat: verify whether a kprobe on `sys_execve` emits `process_kprobe` with caller attribution versus `process_exec` with target `process.binary`/`process.arguments` as expected by `parse_tetragon_line`; if attribution differs, adjust the hook/policy before the pilot and record the frozen choice.
+- `scripts/install-falco.sh` and `scripts/install-tetragon.sh` require Cilium and refuse to install when the other runtime tool is present; the Tetragon installer waits for `tracingpolicies.cilium.io`, deletes non-research policies, and applies the observation-only policy.
+- `scripts/init-control-plane.sh` accepts no CNI argument (Cilium only) and keeps the control-plane taint; `scripts/install-cilium.sh` keeps the pinned Cilium settings, rejects Calico, and disables Hubble (core, relay, UI).
+
+#### Manifests and workloads
+
+- `manifests/workloads/tenant-workloads.yaml`: 6 Deployments and 4 Services matching `PLACEMENT_PLAN`/`EXPECTED_DEPLOYMENTS`/`EXPECTED_SERVICES` minus the separately deployed generator: tenant-a `web-w1` (`worker-1`), `web-w2` (`worker-2`); tenant-b/c `web` and `test-client` (`worker-2`); pinned images `nginx:1.27.5-alpine`, `busybox:1.36.1`; `strategy: Recreate`; readiness probes; tenant-a has no `test-client`.
+- `manifests/workloads/probe-generator.yaml` + `manifests/workloads/probe-generator/probe_generator.py`: Deployment `probe-generator` in `tenant-a` on `worker-1` and Service port 8080; image `python:3.13-slim`; requests 250m/128Mi, limits 2 CPU/512Mi; code ConfigMap `probe-generator-code` mounted read-only at `/opt/probe-generator`; `emptyDir` at `/var/log/probe-generator`; env `POD_NAME`/`POD_IP`/`NODE_NAME`; readiness `/healthz`; **no liveness probe** (a restart during a window would invalidate it); `strategy: Recreate`.
+- `manifests/workloads/fortio-client.yaml`: template only (never applied by scripts); records namespace `tenant-a`, label `app=fortio-client`, node `worker-1`, container `fortio`, pinned image `fortio/fortio:1.77.0`, requests 250m/128Mi, limits 2 CPU/1Gi, matching `bench.cluster.build_fortio_job_manifest()`.
+- `scripts/deploy-tenants.sh` applies namespaces, creates the generator ConfigMap from the source, applies the workload manifests, and waits for all seven Deployments; it does not apply the Fortio template.
+- `scripts/apply-network-policies.sh apply|remove`: `apply` verifies CoreDNS `k8s-app=kube-dns`, applies the three standard policy manifests, and removes unexpected NetworkPolicies from the tenant namespaces; `remove` deletes all NetworkPolicies in the tenant namespaces.
+- `scripts/configure-case.sh <case_id>` validates the six descriptive IDs, explicitly rejects legacy letters, requires Cilium and rejects Calico; reconciles NetworkPolicies and uninstalls the non-desired runtime tool before installing the desired one; verifies final runtime exclusivity, the exact NetworkPolicy set in every tenant namespace, and the exact TracingPolicy set.
+
+#### G2 probes, runtime logs, snapshot
+
+- `scripts/run-network-tests.sh --case-id <case_id> --out <json>` implements the candidate G2 probe matrix kept in sync with `bench.gates.G2_PROBES` and `G2_DNS_CLIENTS`: in-tenant `fortio-client -> web-w1`, `fortio-client -> web-w2`, tenant-b/c `test-client -> web` always allowed; cross-tenant tenant-b/c `test-client -> web-w2` expected blocked when `network_policy=on` (allowed when `off`); DNS resolution via `nslookup` from `tenant-a/fortio-client`, `tenant-b/test-client`, `tenant-c/test-client`. The tenant-a logical `fortio-client` source is an ephemeral busybox probe pod pinned to `worker-1` created and deleted by the script; tenant-b/c use the long-lived `test-client` Deployments. Service endpoints are prechecked; HTTP outcomes are classified as `allowed`, `blocked`, `connection_refused`, `timeout`, `dns_failure`, `service_unavailable`, or `error`. The script exits 0 whenever evidence is written (the gate evaluates the pattern) and non-zero only for usage or cluster inability. Evidence JSON: `case_id`, `network_policy`, `captured_at_ns`, `service_endpoints`, `probes`, `dns`.
+- `scripts/capture-runtime-logs.sh --tool falco|tetragon --out <file> --since-time <RFC3339|epoch-ns> --until-time <RFC3339|epoch-ns> [--meta <file>]` collects logs after the window closes with `kubectl logs --since-time`, from running/terminated containers, skipping `{tool}-operator-` pods; lines are parsed with `bench.detections.parse_falco_line`/`parse_tetragon_line`, filtered to the inclusive `[since, until]` interval, sorted by timestamp, and written as pure JSONL (meta JSON optional).
+- `scripts/collect-snapshot.sh --out <dir> --run-id <id> --case-id <case_id>` extends the legacy snapshot collector: `metadata.json` (run/case IDs, capture/finish times, host/kernel/OS, git commit/dirty, `bench.__version__` = `0.3.0-dev`, kubectl/helm versions), `nodes.json`, `pods.json`, `deployments.json`, `endpoints.json`, `placement.tsv`/`placement.json` (`nodeName`, `podIP`, `imageID`, `containerID`, `startTime`, `restartCount` plus namespace/pod/app/phase/container/image), `networkpolicies.yaml`, `helm-releases.json`/`.txt`, per-release best-effort `helm get values` and `helm get manifest` under `helm/`, `chrony.json` (parsed via `bench.cluster.parse_chrony_tracking`), `cpu.json` (governor, turbo, vulnerabilities), `mtu.json`, `nodes-top.txt`, `pods-top.txt`, `events.txt`, per-node YAML, and `print-versions.txt`.
+- `scripts/print-versions.sh` records actual Helm releases (`helm list -A`), configured Cilium/Falco/Tetragon versions, and pinned nginx/busybox/python/Fortio images; `scripts/validate-cluster.sh` checks `cp-1`/`worker-1`/`worker-2` Ready, Cilium DaemonSet fully ready, CoreDNS present, and no Calico.
+
+#### Probe generator service
+
+- `ThreadingHTTPServer` on port 8080; states `idle`/`streaming`/`validity`/`stopping`/`done`; state switches under lock **before** `/run` responds; busy -> HTTP 409; invalid payload -> HTTP 400; `/healthz`; `/status` returns `ok`, `state`, `mode`, `done`, `run_id`, `window_id`, `counts`, `node`, `pod_ip`.
+- Stream mode: open-loop absolute schedule `t_k = t0 + k/r` (monotonic anchor, wall epoch for `scheduled_ns`), `seq` starts at 1, nonce `evt-<run_id>-<window_id>-<seq>`, bounded worker pool (default 64) and queue (default 256); each emission waits for `[python_bin, "-c", "pass", nonce]`; skipped/failed emissions carry `reason`; ordered append JSONL log `stream-<run_id>-<window_id>.jsonl`.
+- Validity mode: `count` emissions spaced by `interval_s`, nonce `valid-<run_id>-<seq>`, `block_id=""`, `case_id=""`, `window_id="validity"`, `topology="validity"`, log `validity-<run_id>.jsonl`; completes in state `done`.
+- JSONL fields: `run_id`, `block_id`, `case_id`, `window_id`, `topology`, `seq`, `nonce`, `target_rate`, `scheduled_ns`, `emit_before_ns`, `emit_after_ns`, `node`, `pod_ip`, `status` (+ `reason`).
+- Identifiers match `^[A-Za-z0-9][A-Za-z0-9._-]*$` (max 128); default interpreter is `/usr/local/bin/python` when present else `sys.executable` (env override `PROBE_GENERATOR_PYTHON_BIN`); env configuration `PROBE_GENERATOR_HOST`/`PORT`/`LOG_DIR`/`MAX_WORKERS`/`QUEUE_SIZE`, `NODE_NAME`, `POD_IP`, `POD_NAME`.
+- `/stop`: streaming/validity -> `stopping`; the controller drains the queue, joins workers, closes the log, and returns to `idle`; done/idle normalize to `idle`.
+
+#### Legacy removals (recoverable from `v0.1.0-scaffold`)
+
+`assets/kubernetes-security-architecture.svg`, `docs/experiment-matrix.md`, `scripts/install-calico.sh`, `scripts/run-wrk.sh`, `scripts/run-iperf3.sh`, `scripts/run-runtime-probe.sh`, `manifests/calico-installation.yaml`, `manifests/workloads/runtime-tester.yaml`, `manifests/runtime/tetragon-block-python.example.yaml`, `analysis/summarize.py`, `data/experiment-metadata-template.csv`, `data/measurements-template.csv`.
+
+Replaced by `data/templates/experiment-metadata-template.csv` and `data/templates/windows-template.csv` (exact protocol §12.2 `windows.csv` header); `.env.example` uses `DATA_DIR="data"` and pinned image tags with no `CALICO_VERSION`/`RESULTS_DIR`; `.gitignore` ignores `data/raw/`, `data/processed/`, `data/metadata/` and tracks `data/templates/`. `.gitattributes` forces LF for `*.sh`, `*.py`, `*.yaml`, `*.csv`.
+
+#### Offline verification
+
+- `tests/test_scripts_manifests.py` (24 tests): `bash -n` for every script when bash is available, LF line endings, YAML parsing, matrix-to-shell case factors, G2 probe/DNS matrix sync with `bench.gates`, workload placement/service/image/name sync with `bench.settings`, Fortio template sync with `bench.cluster`, Falco/Tetragon observation-only safety and scope, script CLI contracts, env/gitignore/templates, README and this document.
+- `tests/test_probe_generator.py` (7 tests): ephemeral server on port 0 with the current interpreter and a temporary log dir; `/healthz`, `/status`, 404, stream start/immediate state/busy 409/stop/ordered JSONL/nonces/fields, invalid payload 400s, validity completion and log fields, validity stop midway, `/stop` normalization, env configuration validation.
+- Full suite: **302 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of `configure-case.sh`, G2 probes, snapshot collection, runtime log capture and the full window pipeline remains for P2.4/P2.5 on a live testbed. `calibrate-qps` and `parity-test` are still P2.5 stubs.

@@ -1,1 +1,0 @@
-case_id,run_date,cluster_id,kubernetes_version,kernel_version,containerd_version,node_count,node_cpu,node_memory,cni,cni_version,runtime_tool,runtime_chart_version,pod_cidr,mtu,workload_image_digests,policy_commit,operator,notes
