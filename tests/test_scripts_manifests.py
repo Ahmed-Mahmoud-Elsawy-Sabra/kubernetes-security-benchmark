@@ -39,7 +39,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / "scripts"
 MANIFESTS = REPO_ROOT / "manifests"
 RUNTIME = REPO_ROOT / "runtime"
+MONITORING = REPO_ROOT / "monitoring"
 DATA_TEMPLATES = REPO_ROOT / "data" / "templates"
+
+# Pinned monitoring images (must match .env.example, scripts/lib.sh and the
+# monitoring manifests).
+PROMETHEUS_IMAGE = "prom/prometheus:v3.5.0"
+NODE_EXPORTER_IMAGE = "prom/node-exporter:v1.9.1"
 
 WINDOWS_HEADER = (
     "run_id,block_id,block_index,case_id,network_policy,runtime,topology,window_id,"
@@ -179,7 +185,10 @@ class ScriptsAndManifestsTest(unittest.TestCase):
         paths += sorted(MANIFESTS.rglob("*.yaml"))
         paths += sorted(MANIFESTS.rglob("*.py"))
         paths += sorted(RUNTIME.glob("*.yaml"))
+        paths += sorted(MONITORING.rglob("*.yaml"))
+        paths += sorted(MONITORING.rglob("*.yml"))
         paths += sorted(DATA_TEMPLATES.glob("*.csv"))
+        self.assertIn("*.yml text eol=lf", _read(REPO_ROOT / ".gitattributes"))
         self.assertTrue(paths)
         for path in paths:
             with self.subTest(path=str(path.relative_to(REPO_ROOT))):
@@ -199,6 +208,8 @@ class ScriptsAndManifestsTest(unittest.TestCase):
         files += sorted(MANIFESTS.rglob("*.yaml"))
         files += sorted(MANIFESTS.rglob("*.py"))
         files += sorted(RUNTIME.glob("*.yaml"))
+        files += sorted(MONITORING.rglob("*.yaml"))
+        files += sorted(MONITORING.rglob("*.yml"))
         for path in files:
             text = _read(path)
             self.assertIsNone(
@@ -788,6 +799,8 @@ class ScriptsAndManifestsTest(unittest.TestCase):
             "BUSYBOX_IMAGE",
             "PYTHON_IMAGE",
             "FORTIO_IMAGE",
+            "PROMETHEUS_IMAGE",
+            "NODE_EXPORTER_IMAGE",
         ):
             self.assertIn(token, versions)
 
@@ -811,6 +824,8 @@ class ScriptsAndManifestsTest(unittest.TestCase):
         self.assertEqual(env["BUSYBOX_IMAGE"], "busybox:1.36.1")
         self.assertEqual(env["PYTHON_IMAGE"], "python:3.13-slim")
         self.assertEqual(env["FORTIO_IMAGE"], DEFAULT_FORTIO_IMAGE)
+        self.assertEqual(env["PROMETHEUS_IMAGE"], PROMETHEUS_IMAGE)
+        self.assertEqual(env["NODE_EXPORTER_IMAGE"], NODE_EXPORTER_IMAGE)
         self.assertNotIn("CALICO_VERSION", env)
         self.assertNotIn("RESULTS_DIR", env)
         lib_text = _script("lib.sh")
@@ -825,9 +840,13 @@ class ScriptsAndManifestsTest(unittest.TestCase):
             "BUSYBOX_IMAGE",
             "PYTHON_IMAGE",
             "FORTIO_IMAGE",
+            "PROMETHEUS_IMAGE",
+            "NODE_EXPORTER_IMAGE",
         ):
             self.assertIn(key, env)
             self.assertIn(f': "${{{key}:=', lib_text)
+        self.assertIn(f': "${{PROMETHEUS_IMAGE:={PROMETHEUS_IMAGE}}}"', lib_text)
+        self.assertIn(f': "${{NODE_EXPORTER_IMAGE:={NODE_EXPORTER_IMAGE}}}"', lib_text)
 
         gitignore = _read(REPO_ROOT / ".gitignore")
         lines = {line.strip() for line in gitignore.splitlines() if line.strip()}
@@ -843,6 +862,239 @@ class ScriptsAndManifestsTest(unittest.TestCase):
         self.assertEqual(len(WINDOWS_HEADER.split(",")), 35)
         self.assertEqual(windows[0].split(",").count("case_id"), 1)
         self.assertIn("network_policy,runtime", windows[0])
+
+    # -- monitoring stack -------------------------------------------------
+    def test_monitoring_manifests_and_pins(self) -> None:
+        config = yaml.safe_load(_read(MONITORING / "prometheus" / "prometheus.yml"))
+        self.assertEqual(config["global"]["scrape_interval"], "1s")
+        self.assertEqual(config["global"]["scrape_timeout"], "900ms")
+        jobs = {job["job_name"]: job for job in config["scrape_configs"]}
+        self.assertEqual(set(jobs), {"prometheus", "kubelet-cadvisor", "node-exporter"})
+
+        self.assertEqual(jobs["prometheus"]["static_configs"][0]["targets"], ["127.0.0.1:9090"])
+
+        cadvisor = jobs["kubelet-cadvisor"]
+        self.assertEqual(cadvisor["scheme"], "https")
+        self.assertEqual(cadvisor["metrics_path"], "/metrics/cadvisor")
+        self.assertEqual(
+            cadvisor["bearer_token_file"],
+            "/var/run/secrets/kubernetes.io/serviceaccount/token",
+        )
+        self.assertIs(cadvisor["tls_config"]["insecure_skip_verify"], True)
+        self.assertEqual(cadvisor["kubernetes_sd_configs"], [{"role": "node"}])
+        self.assertIn(
+            {"source_labels": ["__meta_kubernetes_node_name"], "target_label": "instance"},
+            cadvisor["relabel_configs"],
+        )
+        self.assertIn(
+            {"source_labels": ["__meta_kubernetes_node_name"], "target_label": "node"},
+            cadvisor["relabel_configs"],
+        )
+
+        node_exporter_job = jobs["node-exporter"]
+        self.assertEqual(node_exporter_job["kubernetes_sd_configs"], [{"role": "node"}])
+        relabel = node_exporter_job["relabel_configs"]
+        self.assertIn(
+            {
+                "source_labels": ["__meta_kubernetes_node_name"],
+                "regex": "(.+)",
+                "target_label": "__address__",
+                "replacement": "${1}:9100",
+            },
+            relabel,
+        )
+        self.assertIn(
+            {"source_labels": ["__meta_kubernetes_node_name"], "target_label": "instance"},
+            relabel,
+        )
+        self.assertIn(
+            {"source_labels": ["__meta_kubernetes_node_name"], "target_label": "node"},
+            relabel,
+        )
+
+        namespace_docs = _yaml_docs(MONITORING / "kubernetes" / "namespace.yaml")
+        self.assertEqual(len(namespace_docs), 1)
+        self.assertEqual(namespace_docs[0]["kind"], "Namespace")
+        self.assertEqual(namespace_docs[0]["metadata"]["name"], "monitoring")
+
+        rbac_docs = _yaml_docs(MONITORING / "kubernetes" / "rbac.yaml")
+        self.assertEqual(
+            [doc["kind"] for doc in rbac_docs],
+            ["ServiceAccount", "ClusterRole", "ClusterRoleBinding"],
+        )
+        service_account, cluster_role, binding = rbac_docs
+        self.assertEqual(service_account["metadata"]["name"], "prometheus")
+        self.assertEqual(service_account["metadata"]["namespace"], "monitoring")
+        self.assertEqual(cluster_role["metadata"]["name"], "research-prometheus")
+        self.assertIn(
+            {
+                "apiGroups": [""],
+                "resources": ["nodes"],
+                "verbs": ["get", "list", "watch"],
+            },
+            cluster_role["rules"],
+        )
+        self.assertIn(
+            {"apiGroups": [""], "resources": ["nodes/metrics"], "verbs": ["get"]},
+            cluster_role["rules"],
+        )
+        self.assertIn(
+            {"nonResourceURLs": ["/metrics"], "verbs": ["get"]},
+            cluster_role["rules"],
+        )
+        self.assertEqual(binding["roleRef"]["name"], "research-prometheus")
+        self.assertEqual(
+            binding["subjects"],
+            [{"kind": "ServiceAccount", "name": "prometheus", "namespace": "monitoring"}],
+        )
+
+        prometheus_docs = _yaml_docs(MONITORING / "kubernetes" / "prometheus.yaml")
+        self.assertEqual([doc["kind"] for doc in prometheus_docs], ["Deployment", "Service"])
+        deployment, service = prometheus_docs
+        self.assertEqual(deployment["metadata"]["name"], "prometheus")
+        self.assertEqual(deployment["metadata"]["namespace"], "monitoring")
+        self.assertEqual(deployment["spec"]["replicas"], 1)
+        self.assertEqual(deployment["spec"]["strategy"], {"type": "Recreate"})
+        pod_spec = deployment["spec"]["template"]["spec"]
+        self.assertEqual(pod_spec["serviceAccountName"], "prometheus")
+        self.assertEqual(pod_spec["nodeSelector"], {"kubernetes.io/hostname": "cp-1"})
+        toleration_keys = {t.get("key") for t in pod_spec["tolerations"]}
+        self.assertIn("node-role.kubernetes.io/control-plane", toleration_keys)
+        self.assertIn("node-role.kubernetes.io/master", toleration_keys)
+        self.assertIs(pod_spec["hostNetwork"], True)
+        self.assertEqual(pod_spec["dnsPolicy"], "ClusterFirstWithHostNet")
+        container = pod_spec["containers"][0]
+        self.assertEqual(container["image"], PROMETHEUS_IMAGE)
+        for arg in (
+            "--config.file=/etc/prometheus/prometheus.yml",
+            "--storage.tsdb.path=/prometheus",
+            "--storage.tsdb.retention.time=15d",
+            "--web.listen-address=:9090",
+        ):
+            self.assertIn(arg, container["args"])
+        self.assertEqual(container["ports"][0]["containerPort"], 9090)
+        self.assertEqual(container["readinessProbe"]["httpGet"]["path"], "/-/ready")
+        self.assertEqual(container["resources"]["requests"], {"cpu": "200m", "memory": "256Mi"})
+        self.assertEqual(container["resources"]["limits"], {"cpu": "1", "memory": "1Gi"})
+        mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
+        self.assertEqual(mounts["config"]["mountPath"], "/etc/prometheus")
+        self.assertIs(mounts["config"]["readOnly"], True)
+        self.assertEqual(mounts["data"]["mountPath"], "/prometheus")
+        volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+        self.assertEqual(volumes["config"]["configMap"]["name"], "prometheus-config")
+        self.assertIn("emptyDir", volumes["data"])
+        self.assertEqual(service["metadata"]["name"], "prometheus")
+        self.assertEqual(service["metadata"]["namespace"], "monitoring")
+        self.assertEqual(service["spec"]["ports"][0]["port"], 9090)
+        self.assertEqual(service["spec"]["ports"][0]["targetPort"], 9090)
+
+        exporter_docs = _yaml_docs(MONITORING / "kubernetes" / "node-exporter.yaml")
+        self.assertEqual([doc["kind"] for doc in exporter_docs], ["DaemonSet"])
+        daemonset = exporter_docs[0]
+        self.assertEqual(daemonset["metadata"]["name"], "node-exporter")
+        self.assertEqual(daemonset["metadata"]["namespace"], "monitoring")
+        exporter_spec = daemonset["spec"]["template"]["spec"]
+        self.assertIn({"operator": "Exists"}, exporter_spec["tolerations"])
+        self.assertIs(exporter_spec["hostNetwork"], True)
+        self.assertIs(exporter_spec["hostPID"], True)
+        self.assertEqual(exporter_spec["dnsPolicy"], "ClusterFirstWithHostNet")
+        exporter_container = exporter_spec["containers"][0]
+        self.assertEqual(exporter_container["image"], NODE_EXPORTER_IMAGE)
+        self.assertEqual(exporter_container["ports"][0]["containerPort"], 9100)
+        for arg in (
+            "--path.procfs=/host/proc",
+            "--path.sysfs=/host/sys",
+            "--path.rootfs=/host/root",
+        ):
+            self.assertIn(arg, exporter_container["args"])
+        self.assertTrue(
+            any(
+                arg.startswith("--collector.filesystem.mount-points-exclude=")
+                for arg in exporter_container["args"]
+            )
+        )
+        self.assertEqual(
+            exporter_container["resources"]["requests"], {"cpu": "20m", "memory": "32Mi"}
+        )
+        self.assertEqual(
+            exporter_container["resources"]["limits"], {"cpu": "100m", "memory": "128Mi"}
+        )
+        exporter_mounts = {mount["name"]: mount for mount in exporter_container["volumeMounts"]}
+        self.assertEqual(
+            {name: mount["mountPath"] for name, mount in exporter_mounts.items()},
+            {"proc": "/host/proc", "sys": "/host/sys", "root": "/host/root"},
+        )
+        self.assertTrue(all(mount["readOnly"] for mount in exporter_mounts.values()))
+        exporter_volumes = {volume["name"]: volume for volume in exporter_spec["volumes"]}
+        self.assertEqual(exporter_volumes["proc"]["hostPath"], {"path": "/proc", "type": "Directory"})
+        self.assertEqual(exporter_volumes["sys"]["hostPath"], {"path": "/sys", "type": "Directory"})
+        self.assertEqual(exporter_volumes["root"]["hostPath"], {"path": "/", "type": "Directory"})
+
+        # Pinned images stay in sync between manifests, .env.example and lib.sh.
+        env = _parse_env_example(_read(REPO_ROOT / ".env.example"))
+        self.assertEqual(env["PROMETHEUS_IMAGE"], container["image"])
+        self.assertEqual(env["NODE_EXPORTER_IMAGE"], exporter_container["image"])
+        lib_text = _script("lib.sh")
+        self.assertIn(f': "${{PROMETHEUS_IMAGE:={container["image"]}}}"', lib_text)
+        self.assertIn(f': "${{NODE_EXPORTER_IMAGE:={exporter_container["image"]}}}"', lib_text)
+
+        readme = _read(MONITORING / "README.md")
+        for token in (
+            "prom/prometheus:v3.5.0",
+            "prom/node-exporter:v1.9.1",
+            "scripts/install-monitoring.sh",
+            "stability",
+        ):
+            self.assertIn(token, readme)
+
+    def test_install_monitoring_script_contract(self) -> None:
+        text = _script("install-monitoring.sh")
+        self.assertTrue(text.startswith("#!/usr/bin/env bash\n"))
+        for token in (
+            "source \"${SCRIPT_DIR}/lib.sh\"",
+            "need kubectl",
+            "require_cluster",
+            "monitoring/prometheus/prometheus.yml",
+            "monitoring/kubernetes",
+            "namespace.yaml",
+            "rbac.yaml",
+            "node-exporter.yaml",
+            "prometheus.yaml",
+            "kubectl create configmap prometheus-config",
+            "--namespace monitoring",
+            "--from-file=prometheus.yml=",
+            "--dry-run=client -o yaml | kubectl apply -f -",
+            "kubectl rollout status daemonset/node-exporter -n monitoring",
+            "kubectl rollout status deployment/prometheus -n monitoring",
+            "services/prometheus:9090/proxy/api/v1/query?query=vector%281%29",
+            '"status":"success"',
+            "PROMETHEUS_IMAGE",
+            "NODE_EXPORTER_IMAGE",
+        ):
+            self.assertIn(token, text)
+
+    def test_readme_and_migration_plan_reflect_p2_4(self) -> None:
+        readme = _read(REPO_ROOT / "README.md")
+        for token in (
+            "P2.4",
+            "scripts/install-monitoring.sh",
+            "monitoring/",
+            "export",
+            "data/processed/",
+        ):
+            self.assertIn(token, readme)
+        plan = _read(REPO_ROOT / "docs" / "migration-plan.md")
+        for token in (
+            "PR #5",
+            "### 4.5 P2.4 implementation record",
+            "| **P2.4** |",
+            "monitoring/prometheus/prometheus.yml",
+            "bench/export.py",
+        ):
+            self.assertIn(token, plan)
+        wrapper = _script("run-experiment.sh")
+        self.assertIn("export --out data/processed", wrapper)
+        self.assertIn("export", _script("run-experiment.sh"))
 
     def test_readme_and_migration_plan_reflect_p2_3(self) -> None:
         readme = _read(REPO_ROOT / "README.md")

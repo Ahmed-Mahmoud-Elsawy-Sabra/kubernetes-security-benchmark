@@ -4,6 +4,7 @@
 #   scripts/run-experiment.sh validate
 #   scripts/run-experiment.sh plan-block --index 1 --kind pilot --blocks 4 --master-seed <seed>
 #   scripts/run-experiment.sh status
+#   scripts/run-experiment.sh export --out data/processed
 #   scripts/run-experiment.sh analyze --windows data/processed/windows.csv --out data/processed/analysis
 #
 # Execution subcommands (run-block, run-sweep-block, run-pilot, run-confirmatory)

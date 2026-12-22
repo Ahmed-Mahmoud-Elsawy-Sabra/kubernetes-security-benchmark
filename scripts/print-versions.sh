@@ -20,3 +20,5 @@ printf '\nConfigured chart versions: Cilium=%s Falco=%s Tetragon=%s\n' \
   "$CILIUM_VERSION" "$FALCO_CHART_VERSION" "$TETRAGON_CHART_VERSION"
 printf 'Pinned images: NGINX=%s BUSYBOX=%s PYTHON=%s FORTIO=%s\n' \
   "$NGINX_IMAGE" "$BUSYBOX_IMAGE" "$PYTHON_IMAGE" "$FORTIO_IMAGE"
+printf 'Pinned monitoring images: PROMETHEUS=%s NODE_EXPORTER=%s\n' \
+  "$PROMETHEUS_IMAGE" "$NODE_EXPORTER_IMAGE"

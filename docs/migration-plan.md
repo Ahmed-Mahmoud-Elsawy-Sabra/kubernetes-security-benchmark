@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Document | Phase 2 planning record: changelog, consistency review, legacy migration table, implementation plan |
-| Date | 2026-12-20 (updated 2026-12-21) |
+| Date | 2026-12-20 (updated 2026-12-22) |
 | Applies to | `experiments/matrix.yaml` (`matrix_id: v2-2x3`) |
 | Baseline | Tag `v0.1.0-scaffold` at `69a0539acb1a4c511815ddaffa67aec66c8b6194` (retired A–E scaffold) |
 | Published design | `main` at `205b4a0c77578cdb3d5b9434d6f5ad4e11d93093` (PR #1: five research documents) |
@@ -27,6 +27,7 @@ Where this document and those five disagree, the five win and this document is w
 | 2026-12-20 | PR #2: Phase 2 foundation P2.1 — this document, `bench/` package, `tests/` (82 unit tests), `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`, README status/layout update | PR #2 |
 | 2026-12-21 | PR #3: Phase 2.2 — experiment settings/manifest resolution, validity gates G1–G6, Prometheus client/queries, per-run state machine with archival/retry/resume, Kubernetes `ClusterBackend`, wired CLI execution subcommands, CLI execution tests (271 offline tests pass) | PR #3 |
 | 2026-12-21 | PR #4: Phase 2.3 — Cilium-only setup scripts, tenant/probe-generator/Fortio manifests, matched-scope Falco values and observation-only Tetragon policy, case reconciliation (`configure-case.sh`), G2 probes, runtime log capture, extended snapshot collector, data templates, legacy deletions, offline script/manifest/generator tests | PR #4 |
+| 2026-12-22 | PR #5: Phase 2.4 — Prometheus/node_exporter monitoring stack and installer, supporting stability PromQL, per-window raw `metrics.json` with supporting metrics and event-rate alignment, offline export to `windows.csv`/`events.csv`/`detections.jsonl` (`bench/export.py`, CLI `export`), export and monitoring tests, docs update | PR #5 |
 
 ### 1.2 State of each part of the repository
 
@@ -41,8 +42,9 @@ Where this document and those five disagree, the five win and this document is w
 | Legacy data templates (`data/*.csv`) | Yes | **Removed** in PR #4; replaced by `data/templates/*.csv` matching protocol §12.2 |
 | `docs/related-work.md`, `docs/threats-to-validity.md`, `docs/deviations.md` | No | Planned; not Phase 2 blockers |
 | Orchestrator core + cluster adapters (`bench/`, `tests/`, `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`) | Yes (PR #2, PR #3) | P2.1 + P2.2 done: offline commands (`validate`, `plan-block`, `status`, `analyze`) and execution subcommands wired through the runner/cluster backend; live cluster path not yet exercised |
+| Measurement pipeline and export (`bench/runner.py`, `bench/cluster.py`, `bench/prometheus.py`, `bench/export.py`, `bench/cli.py`) | Yes (PR #5) | P2.4 implemented: per-window raw `metrics.json` (window + supporting stability queries), generator/event export rules, offline `export` command; live cluster path not yet exercised |
 | Manifests, scripts, runtime config, generator program, data templates | Yes (PR #4) | P2.3 implemented with offline tests; live testbed validation of reconciliation/probes/snapshot still pending (no live cluster available) |
-| Monitoring stack (`monitoring/`) | No | Phase 2 (planned, P2.4) |
+| Monitoring stack (`monitoring/`, `scripts/install-monitoring.sh`) | Yes (PR #5) | P2.4 implemented: Prometheus `v3.5.0` on `cp-1`, node_exporter `v1.9.1` DaemonSet, cAdvisor scrape; live rollout validation pending (no live cluster available) |
 | Pilot data / confirmatory data / results / paper | No | Not started; must not exist before their phases |
 
 ---
@@ -222,7 +224,7 @@ All deleted files remain available at tag `v0.1.0-scaffold`
 | **P2.1** | Core harness package `bench/`: matrix loader, block design, data layout, Fortio parser, generator/detection parsers, estimands and inference, CLI wrapper `scripts/run-experiment.sh`; unit tests | Tests pass; `validate`, `plan-block`, `status` work without a cluster; analysis reproduces the prereg formulas on synthetic inputs | **Done** (PR #2; 82 unit tests pass) |
 | **P2.2** | Cluster adapters and per-run state machine (`run-block`, retries, `run.json`/`block.json`, gates G1–G6 wiring) | Dry-run state machine tests pass; gate evaluation covered by unit tests; execution path requires a live cluster (not yet exercised) | **Done** (PR #3; 271 offline tests pass incl. 166 tests across `test_settings`/`test_gates`/`test_prometheus`/`test_runner`/`test_cluster` and 23 new CLI execution tests; live cluster path deferred to P2.3/P2.4) |
 | **P2.3** | Environment and workload validation: Cilium-only setup, manifests, `configure-case.sh`, new workloads, runtime matched-scope config, G1/G2/G6/G3 probes | On a live testbed: `base` and `np` reconcile; all six cases pass G1/G2/G6; runtime cases pass G3 | **Implemented** (PR #4; offline tests pass; live-testbed validation pending — no live cluster available) |
-| **P2.4** | Measurement pipeline: Fortio windows, generator, Prometheus queries, snapshot collector, collection and parsing into `data/raw` | On a live testbed: one full run of each case produces complete raw artifacts and valid `run.json` | Planned |
+| **P2.4** | Measurement pipeline: Fortio windows, generator, Prometheus queries, snapshot collector, collection and parsing into `data/raw`; monitoring stack; offline export to `data/processed` | On a live testbed: one full run of each case produces complete raw artifacts and valid `run.json` | **Implemented** (PR #5; offline tests pass; raw `metrics.json` + supporting stability queries + `bench/export.py` export included; live-testbed validation pending — no live cluster available) |
 | **P2.5** | Calibration/parity tooling: QPS ladder (`calibrate-qps`), parity test (`parity-test`), sweep runner | Ladder and parity commands run end-to-end on `base`/runtime cases; parity yields exactly one attributed record per probe | Planned |
 | **P2.6** | Pre-pilot review: reproducibility check, schema validation, documentation updates | User approval before any pilot block | Planned |
 
@@ -249,6 +251,9 @@ All deleted files remain available at tag `v0.1.0-scaffold`
 - Closed subcommand list including the non-mutating helpers (F11).
 - Exact Falco values, Tetragon TracingPolicy, and output collection mechanism (protocol §7.1).
 - Pinned image digests, Fortio version and flags, Prometheus scrape interval and PromQL.
+- Monitoring stack pins and topology: `prom/prometheus:v3.5.0` on `cp-1` (host network, 1 s scrape interval, 900 ms timeout, 15 d retention) and `prom/node-exporter:v1.9.1` DaemonSet; kubelet cAdvisor scrape path `/metrics/cadvisor` with node-role and node-name relabeling; exporter/operator pods excluded from agent-usage queries.
+- Exact PromQL for the window and supporting queries: the 10 window keys and the 8 supporting stability keys (node CPU steal on `worker-1`/`worker-2`, Prometheus and node_exporter CPU/memory, control-plane CPU/memory). Supporting metrics are stability diagnostics only and are never attributed to Falco or Tetragon.
+- Raw-to-processed export mapping: raw directory discovery and order, `windows.csv` (exact protocol §12.2 35-column header), `events.csv` (14 columns), `detections.jsonl` (9 fields), Fortio field extraction, generator emission parsing, detection matching/nonce/latency rules, and failure-on-corrupt-raw-input behavior.
 
 ### 4.3 P2.2 implementation record (candidate constants and contracts)
 
@@ -354,3 +359,46 @@ Replaced by `data/templates/experiment-metadata-template.csv` and `data/template
 - `tests/test_scripts_manifests.py` (24 tests): `bash -n` for every script when bash is available, LF line endings, YAML parsing, matrix-to-shell case factors, G2 probe/DNS matrix sync with `bench.gates`, workload placement/service/image/name sync with `bench.settings`, Fortio template sync with `bench.cluster`, Falco/Tetragon observation-only safety and scope, script CLI contracts, env/gitignore/templates, README and this document.
 - `tests/test_probe_generator.py` (7 tests): ephemeral server on port 0 with the current interpreter and a temporary log dir; `/healthz`, `/status`, 404, stream start/immediate state/busy 409/stop/ordered JSONL/nonces/fields, invalid payload 400s, validity completion and log fields, validity stop midway, `/stop` normalization, env configuration validation.
 - Full suite: **302 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of `configure-case.sh`, G2 probes, snapshot collection, runtime log capture and the full window pipeline remains for P2.4/P2.5 on a live testbed. `calibrate-qps` and `parity-test` are still P2.5 stubs.
+
+### 4.5 P2.4 implementation record (monitoring stack, raw metrics, offline export)
+
+Implemented in PR #5: the monitoring stack under `monitoring/`, supporting
+stability PromQL, per-window raw `metrics.json` capture, and the offline export
+pipeline (`bench/export.py`, CLI `export`). All values below are **candidates**
+frozen in pre-registration v1. No live Kubernetes cluster was available, so the
+monitoring rollout, live scraping, and live window pipeline are implemented but
+not yet exercised.
+
+#### Monitoring stack (`monitoring/`, `scripts/install-monitoring.sh`)
+
+- `monitoring/prometheus/prometheus.yml`: global `scrape_interval: 1s`, `scrape_timeout: 900ms`. Jobs: `prometheus` (static `127.0.0.1:9090`), `kubelet-cadvisor` (HTTPS `/metrics/cadvisor`, bearer token from `/var/run/secrets/kubernetes.io/serviceaccount/token`, `insecure_skip_verify: true`, node SD relabeling `instance` and `node` from `__meta_kubernetes_node_name`), and `node-exporter` (node SD with `__address__` rewritten to `${1}:9100`, plus `instance`/`node` labels).
+- `monitoring/kubernetes/namespace.yaml` creates namespace `monitoring`. `rbac.yaml` defines ServiceAccount `prometheus`, ClusterRole `research-prometheus` (nodes get/list/watch, nodes/metrics get, nonResourceURLs `/metrics` get), and its ClusterRoleBinding.
+- `monitoring/kubernetes/prometheus.yaml`: Deployment `prometheus` pinned to `cp-1` (control-plane tolerations, host network, `ClusterFirstWithHostNet`, `Recreate`), image `prom/prometheus:v3.5.0`, args `--config.file=/etc/prometheus/prometheus.yml`, `--storage.tsdb.path=/prometheus`, `--storage.tsdb.retention.time=15d`, `--web.listen-address=:9090`; requests 200m/256Mi, limits 1 CPU/1Gi; readiness `/-/ready`; ConfigMap `prometheus-config` mounted read-only plus emptyDir storage; Service port 9090.
+- `monitoring/kubernetes/node-exporter.yaml`: DaemonSet `node-exporter` (toleration `Exists`, host network/PID, `ClusterFirstWithHostNet`), image `prom/node-exporter:v1.9.1`, host path mounts `/proc`, `/sys`, `/` read-only, port 9100, requests 20m/32Mi, limits 100m/128Mi.
+- `scripts/install-monitoring.sh` applies namespace and RBAC, generates ConfigMap `prometheus-config` from `prometheus.yml` (`kubectl create configmap ... --dry-run=client -o yaml | kubectl apply -f -`), applies node-exporter and Prometheus, waits for both rollouts, and verifies the API proxy query `vector(1)` returns `"status":"success"`. `PROMETHEUS_IMAGE` and `NODE_EXPORTER_IMAGE` pins are kept in sync across `.env.example`, `scripts/lib.sh`, `scripts/print-versions.sh`, and the manifests. `monitoring/README.md` documents the stack.
+
+#### Supporting PromQL (stability diagnostics only)
+
+- `bench/prometheus.py` adds public builders and the 8-key `build_supporting_metric_queries(window_seconds)` map: `node_cpu_steal_pct_worker1`, `node_cpu_steal_pct_worker2`, `monitor_cpu_cores_prometheus`, `monitor_memory_mib_prometheus`, `monitor_cpu_cores_node_exporter`, `monitor_memory_mib_node_exporter`, `control_plane_cpu_cores`, `control_plane_memory_mib`. Monitoring components are identified by pod regexes under namespace `monitoring`; control-plane components by `kube-apiserver-*`, `etcd-*`, `kube-controller-manager-*`, `kube-scheduler-*` in `kube-system`.
+- These supporting metrics are recorded only to diagnose cluster stability/headroom. They are **never attributed to Falco or Tetragon**, and the 10-key window query map remains unchanged.
+
+#### Raw metrics and event-rate alignment (`bench/cluster.py`, `bench/runner.py`)
+
+- `ClusterBackend._collect_supporting_metrics` runs after the window metric queries; `run_window` evidence includes `supporting_metrics` and `metrics_at_epoch`.
+- For each window the runner writes raw `metrics.json` with: `run_id`, `block_id`, `case_id`, `window_id`, `topology`, `phase`, `attempt`, `measurement_seconds`, `started_at_ns`, `ended_at_ns`, `metrics_at_epoch`, `queries`, `metrics`, `supporting_queries`, `supporting_metrics`, `headroom`. `window.json` also carries `supporting_metrics`.
+- `event_rate_achieved` is computed as emitted events divided by the nominal `measurement_seconds` (not elapsed wall time, and `None` when duration is non-positive), so G5 compares achieved event rate against the intended window length.
+
+#### Offline export (`bench/export.py`, CLI `export`)
+
+- Schemas: `WINDOWS_COLUMNS` is the exact 35-column protocol §12.2 header (identical to `data/templates/windows-template.csv`); `EVENTS_COLUMNS` has 14 columns; `DETECTIONS_FIELDS` has 9 fields.
+- Raw discovery: `raw/blocks` then `raw/sweep`, only `block-*` directories containing `block.json`, then only `run-*` directories containing `run.json`; only runs with status `valid` or `invalid` are exported. Windows are emitted in `inter` then `intra` order; a missing `window.json` is skipped.
+- Strictness: missing optional raw artifacts (`fortio.json`, `metrics.json`) leave the corresponding fields blank; corrupt or structurally invalid JSON in required raw artifacts raises `ExportError` with context (including line numbers for invalid generator JSONL records). `tool-events.jsonl` is parsed leniently (non-UTF-8 bytes replaced, non-JSON lines skipped, parse errors skipped). Missing `block.json` in a `block-*` directory, missing `block.json` index, or a non-object `metrics` mapping fails the export.
+- Events come from generator emission records parsed with `parse_emission_line`; `events_emitted` counts emitted `evt-` records. Runtime `falco`/`tetragon` detections are parsed with `parse_falco_line`/`parse_tetragon_line` and matched to generator ground truth by nonce, `window_id`, `status == "emitted"`, and `emit_before_ns`; latency is `(ts - emit_before_ns) / 1e6` ms; `raw_ref` is the data-root-relative POSIX path plus `:line`. Detection summaries (`events_matched`, `event_loss_pct`, detection latency p50/p95, `fp_count`) are emitted only when the runtime tool and both generator/tool-event artifacts exist and window boundaries are present.
+- Outputs are written atomically after deterministic sorting: `windows.csv`, `events.csv`, `detections.jsonl`. The CLI `export` subcommand is offline (`--out` relative to repo root, default `<data>/processed`), returns a JSON summary (`status`, `data_root`, `out`, `counts`, `files`), and exits 1 on `ExportError`/`OSError`. `scripts/run-experiment.sh` documents `export --out data/processed` in its header.
+
+#### Offline verification
+
+- `tests/test_export.py` (17 tests): schema vs `windows-template.csv`, full fixture with blocks, sweep, archived attempts, pending windows, in-progress/failed runs and orphan blocks, runtime Falco/Tetragon matching, missing/vs corrupt raw files, determinism/idempotency/read-only behavior, empty raw tree, and end-to-end Runner + FakeBackend export.
+- `tests/test_cli.py` adds 4 offline export CLI tests (default processed path, custom relative output, corrupt `run.json` and invalid window JSON exit 1).
+- `tests/test_prometheus.py`, `tests/test_cluster.py`, and `tests/test_runner.py` cover the supporting query map, the 31-query window sequence, raw `metrics.json` fields, and event-rate alignment; `tests/test_scripts_manifests.py` (27 tests) adds monitoring manifest/pin, installer contract, LF, and documentation checks.
+- Full suite: **331 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of monitoring rollout/scraping and the full window pipeline remains for a live testbed; `calibrate-qps` and `parity-test` are still P2.5 stubs.

@@ -16,6 +16,9 @@ from bench import prometheus
 from bench.prometheus import (
     AGENT_NAMES,
     AGENT_SELECTORS,
+    CONTROL_PLANE_NAMESPACE,
+    MONITOR_COMPONENTS,
+    MONITOR_NAMESPACE,
     PrometheusClient,
     PrometheusError,
     agent_cpu_instant_query,
@@ -23,12 +26,18 @@ from bench.prometheus import (
     agent_memory_instant_query,
     agent_memory_query,
     build_instant_stabilization_queries,
+    build_supporting_metric_queries,
     build_window_metric_queries,
     container_cpu_query,
     container_throttled_periods_query,
+    control_plane_cpu_query,
+    control_plane_memory_query,
     format_seconds,
+    monitor_cpu_query,
+    monitor_memory_query,
     node_cpu_instant_query,
     node_cpu_query,
+    node_cpu_steal_query,
     node_memory_instant_query,
     node_memory_query,
 )
@@ -338,6 +347,82 @@ class QueryBuilderTests(unittest.TestCase):
                 self.assertTrue(query.strip())
                 self.assertIn("avg_over_time", query)
 
+    def test_supporting_metric_queries_cover_eight_stability_keys(self) -> None:
+        queries = build_supporting_metric_queries(120)
+        self.assertEqual(
+            set(queries),
+            {
+                "node_cpu_steal_pct_worker1",
+                "node_cpu_steal_pct_worker2",
+                "monitor_cpu_cores_prometheus",
+                "monitor_memory_mib_prometheus",
+                "monitor_cpu_cores_node_exporter",
+                "monitor_memory_mib_node_exporter",
+                "control_plane_cpu_cores",
+                "control_plane_memory_mib",
+            },
+        )
+        self.assertEqual(len(queries), 8)
+        # Supporting keys are disjoint from the ten window metric keys.
+        self.assertEqual(set(queries) & set(build_window_metric_queries(120)), set())
+        for key, query in queries.items():
+            with self.subTest(key=key):
+                self.assertIn("avg_over_time", query)
+                self.assertIn("[120s:1s]", query)
+
+    def test_node_cpu_steal_query(self) -> None:
+        steal = node_cpu_steal_query("worker-1", 120)
+        self.assertIn('instance=~"worker-1(:.*)?"', steal)
+        self.assertIn('mode="steal"', steal)
+        self.assertIn("node_cpu_seconds_total", steal)
+        self.assertIn("avg(rate(", steal)
+        self.assertIn("[1m]", steal)
+        self.assertIn("[120s:1s]", steal)
+        self.assertTrue(steal.startswith("100 * avg_over_time("))
+        other = node_cpu_steal_query("worker-2", 60)
+        self.assertIn('instance=~"worker-2(:.*)?"', other)
+        self.assertIn("[60s:1s]", other)
+
+    def test_monitor_and_control_plane_queries(self) -> None:
+        self.assertEqual(MONITOR_NAMESPACE, "monitoring")
+        self.assertEqual(set(MONITOR_COMPONENTS), {"prometheus", "node_exporter"})
+        self.assertEqual(CONTROL_PLANE_NAMESPACE, "kube-system")
+
+        cpu = monitor_cpu_query("prometheus", 120)
+        self.assertIn('namespace="monitoring"', cpu)
+        self.assertIn('pod=~"prometheus-.*"', cpu)
+        self.assertIn('container!="POD"', cpu)
+        self.assertIn('container!=""', cpu)
+        self.assertIn("container_cpu_usage_seconds_total", cpu)
+        memory = monitor_memory_query("node_exporter", 120)
+        self.assertIn('namespace="monitoring"', memory)
+        self.assertIn('pod=~"node-exporter-.*"', memory)
+        self.assertIn("container_memory_working_set_bytes", memory)
+        self.assertIn("/ 1048576", memory)
+
+        cp_cpu = control_plane_cpu_query(120)
+        self.assertIn('namespace="kube-system"', cp_cpu)
+        self.assertIn("kube-apiserver-.*|etcd-.*|kube-controller-manager-.*|kube-scheduler-.*", cp_cpu)
+        cp_memory = control_plane_memory_query(120)
+        self.assertIn('namespace="kube-system"', cp_memory)
+        self.assertIn("container_memory_working_set_bytes", cp_memory)
+
+        for bad in ("", "unknown", "falco"):
+            with self.subTest(component=bad):
+                with self.assertRaises(ValueError):
+                    monitor_cpu_query(bad, 120)
+                with self.assertRaises(ValueError):
+                    monitor_memory_query(bad, 120)
+
+    def test_supporting_queries_never_reference_agent_namespaces(self) -> None:
+        for key, query in build_supporting_metric_queries(120).items():
+            with self.subTest(key=key):
+                self.assertNotIn('namespace="falco"', query)
+                if key.startswith("node_cpu_steal"):
+                    self.assertNotIn("container_cpu_usage_seconds_total", query)
+                else:
+                    self.assertNotIn('namespace="kube-system", pod=~"falco-', query)
+
     def test_instant_stabilization_queries_share_keys(self) -> None:
         window = build_window_metric_queries(120)
         instant = build_instant_stabilization_queries()
@@ -367,6 +452,7 @@ class QueryBuilderTests(unittest.TestCase):
                 ]
             )
         queries.extend(build_window_metric_queries(120).values())
+        queries.extend(build_supporting_metric_queries(120).values())
         for query in queries:
             with self.subTest(query=query):
                 self.assertEqual(query.count('"') % 2, 0)

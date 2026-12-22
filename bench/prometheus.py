@@ -9,6 +9,11 @@ cAdvisor metrics carry the ``namespace``, ``pod`` and ``container`` labels but
 not arbitrary Kubernetes pod labels (such as ``app.kubernetes.io/name``), so
 agent queries select pods by their well-known name prefixes and exclude
 operator/control-plane deployments explicitly.
+
+Besides the ten window queries (agents and workers), the module builds eight
+supporting stability queries (node CPU steal, monitor-stack usage in namespace
+``monitoring`` and control-plane pods in ``kube-system``). Supporting metrics
+are recorded for stability only and are never attributed to a security tool.
 """
 
 from __future__ import annotations
@@ -166,6 +171,17 @@ AGENT_SELECTORS: dict[str, str] = {
 AGENT_NAMES: tuple[str, ...] = tuple(AGENT_SELECTORS)
 WORKER_NODES: tuple[str, ...] = ("worker-1", "worker-2")
 
+# Candidate selectors for stability-only supporting metrics (protocol §11.2).
+MONITOR_NAMESPACE = "monitoring"
+MONITOR_COMPONENTS: dict[str, str] = {
+    "prometheus": "prometheus-.*",
+    "node_exporter": "node-exporter-.*",
+}
+CONTROL_PLANE_NAMESPACE = "kube-system"
+CONTROL_PLANE_POD_REGEX = (
+    "kube-apiserver-.*|etcd-.*|kube-controller-manager-.*|kube-scheduler-.*"
+)
+
 
 def _agent_selector(tool: str) -> str:
     try:
@@ -177,6 +193,27 @@ def _agent_selector(tool: str) -> str:
 def _node_instance_regex(node: str) -> str:
     name = _label_value(node)
     return f"{name}(:.*)?"
+
+
+def _pod_regex_selector(namespace: str, pod_regex: str) -> str:
+    namespace = _label_value(namespace)
+    pod_regex = _label_value(pod_regex)
+    return (
+        f'namespace="{namespace}", pod=~"{pod_regex}", '
+        'container!="", container!="POD"'
+    )
+
+
+def _pod_regex_cpu_query(namespace: str, pod_regex: str, window_seconds: float) -> str:
+    selector = _pod_regex_selector(namespace, pod_regex)
+    inner = f"sum(rate(container_cpu_usage_seconds_total{{{selector}}}[1m]))"
+    return f"avg_over_time(({inner})[{format_seconds(window_seconds)}:1s])"
+
+
+def _pod_regex_memory_query(namespace: str, pod_regex: str, window_seconds: float) -> str:
+    selector = _pod_regex_selector(namespace, pod_regex)
+    inner = f"sum(container_memory_working_set_bytes{{{selector}}})"
+    return f"avg_over_time(({inner})[{format_seconds(window_seconds)}:1s]) / 1048576"
 
 
 def container_cpu_query(
@@ -254,6 +291,50 @@ def node_memory_query(node: str, window_seconds: float) -> str:
     return f"100 * (1 - avg_over_time(({ratio})[{format_seconds(window_seconds)}:1s]))"
 
 
+def node_cpu_steal_query(node: str, window_seconds: float) -> str:
+    """Time-average CPU steal percentage of a node over the window (0-100)."""
+    regex = _node_instance_regex(node)
+    inner = (
+        f"avg(rate(node_cpu_seconds_total{{instance=~\"{regex}\", mode=\"steal\"}}[1m]))"
+    )
+    return f"100 * avg_over_time(({inner})[{format_seconds(window_seconds)}:1s])"
+
+
+def _monitor_pod_regex(component: str) -> str:
+    try:
+        return MONITOR_COMPONENTS[component]
+    except KeyError as exc:
+        raise ValueError(f"unknown monitoring component: {component!r}") from exc
+
+
+def monitor_cpu_query(component: str, window_seconds: float) -> str:
+    """Time-average CPU usage (cores) of a monitor-stack component."""
+    return _pod_regex_cpu_query(
+        MONITOR_NAMESPACE, _monitor_pod_regex(component), window_seconds
+    )
+
+
+def monitor_memory_query(component: str, window_seconds: float) -> str:
+    """Time-average working set (MiB) of a monitor-stack component."""
+    return _pod_regex_memory_query(
+        MONITOR_NAMESPACE, _monitor_pod_regex(component), window_seconds
+    )
+
+
+def control_plane_cpu_query(window_seconds: float) -> str:
+    """Time-average CPU usage (cores) of control-plane pods (stability only)."""
+    return _pod_regex_cpu_query(
+        CONTROL_PLANE_NAMESPACE, CONTROL_PLANE_POD_REGEX, window_seconds
+    )
+
+
+def control_plane_memory_query(window_seconds: float) -> str:
+    """Time-average working set (MiB) of control-plane pods (stability only)."""
+    return _pod_regex_memory_query(
+        CONTROL_PLANE_NAMESPACE, CONTROL_PLANE_POD_REGEX, window_seconds
+    )
+
+
 def agent_cpu_instant_query(tool: str) -> str:
     """Instant CPU rate (cores) of a security agent, used for quiescence checks."""
     return f"sum(rate(container_cpu_usage_seconds_total{{{_agent_selector(tool)}}}[30s]))"
@@ -296,6 +377,20 @@ def build_window_metric_queries(window_seconds: float) -> dict[str, str]:
     return queries
 
 
+def build_supporting_metric_queries(window_seconds: float) -> dict[str, str]:
+    """Return stability-only queries recorded alongside ``metrics.json``."""
+    queries: dict[str, str] = {}
+    for node in WORKER_NODES:
+        slug = node.replace("-", "")
+        queries[f"node_cpu_steal_pct_{slug}"] = node_cpu_steal_query(node, window_seconds)
+    for component in MONITOR_COMPONENTS:
+        queries[f"monitor_cpu_cores_{component}"] = monitor_cpu_query(component, window_seconds)
+        queries[f"monitor_memory_mib_{component}"] = monitor_memory_query(component, window_seconds)
+    queries["control_plane_cpu_cores"] = control_plane_cpu_query(window_seconds)
+    queries["control_plane_memory_mib"] = control_plane_memory_query(window_seconds)
+    return queries
+
+
 def build_instant_stabilization_queries() -> dict[str, str]:
     """Queries used for the pre-window baseline and quiescence comparison."""
     queries: dict[str, str] = {}
@@ -312,7 +407,11 @@ def build_instant_stabilization_queries() -> dict[str, str]:
 __all__: Sequence[str] = (
     "AGENT_NAMES",
     "AGENT_SELECTORS",
+    "CONTROL_PLANE_NAMESPACE",
+    "CONTROL_PLANE_POD_REGEX",
     "DEFAULT_TIMEOUT_SECONDS",
+    "MONITOR_COMPONENTS",
+    "MONITOR_NAMESPACE",
     "PrometheusClient",
     "PrometheusError",
     "WORKER_NODES",
@@ -321,12 +420,18 @@ __all__: Sequence[str] = (
     "agent_memory_instant_query",
     "agent_memory_query",
     "build_instant_stabilization_queries",
+    "build_supporting_metric_queries",
     "build_window_metric_queries",
     "container_cpu_query",
     "container_throttled_periods_query",
+    "control_plane_cpu_query",
+    "control_plane_memory_query",
     "format_seconds",
+    "monitor_cpu_query",
+    "monitor_memory_query",
     "node_cpu_instant_query",
     "node_cpu_query",
+    "node_cpu_steal_query",
     "node_memory_instant_query",
     "node_memory_query",
 )

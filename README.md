@@ -12,7 +12,7 @@
 
 ## Project status
 
-> **This repository is at the research-design and pre-registration stage.** No measurements have been collected, no results exist, and no novelty claims are made. Values marked `TO BE FROZEN IN v1` in [`docs/preregistration.md`](docs/preregistration.md) will be fixed from pilot data before any confirmatory run. The earlier A–E comparison scaffold is retired and will be preserved under the git tag `v0.1.0-scaffold`.
+> **This repository is at the research-design and pre-registration stage.** No measurements have been collected, no results exist, and no novelty claims are made. Values marked `TO BE FROZEN IN v1` in [`docs/preregistration.md`](docs/preregistration.md) will be fixed from pilot data before any confirmatory run. The earlier A–E comparison scaffold is retired and will be preserved under the git tag `v0.1.0-scaffold`. Phase 2 infrastructure (P2.1 core harness, P2.2 runner/gates/cluster backend, P2.3 manifests/scripts/runtime configuration, P2.4 monitoring and raw-data export) is implemented and covered by offline tests; live-cluster validation and calibration/parity tooling are pending.
 
 ## Research question
 
@@ -102,11 +102,14 @@ The **intra-node p95** is analyzed with the same contrasts and decision rule as 
 | --- | --- |
 | **Fortio** (per-window Kubernetes Job pinned to worker-1) | Topology-specific fixed-QPS open-loop HTTP: `QPS_inter` for the inter-node window (primary) and `QPS_intra` for the intra-node window (secondary), each 60% of `base` capacity calibrated separately per topology. A fresh Job is created for warm-up and measurement of every window and deleted after its logs are read; windows run sequentially, never concurrently. |
 | **Probe generator** (in-cluster pod on worker-1) | Executes `/usr/local/bin/python` with a unique nonce per event at a controlled open-loop rate (`R_ref`); runs during warm-up and measurement of both windows in all six cases; provides ground-truth emission timestamps. |
-| **Prometheus + node_exporter + cAdvisor** | Time-series CPU and memory for security agents, nodes, and pods over the measurement window (replaces `kubectl top` as evidence). |
+| **Prometheus + node_exporter + cAdvisor** (`monitoring/`, `scripts/install-monitoring.sh`) | Time-series CPU and memory for security agents, nodes, and pods over the measurement window (replaces `kubectl top` as evidence). Prometheus `v3.5.0` runs on `cp-1` with a 1 s scrape interval and 900 ms timeout; node_exporter `v1.9.1` runs as a DaemonSet and kubelet cAdvisor is scraped over HTTPS. Supporting queries cover node CPU steal, monitoring-stack usage, and control-plane usage for stability diagnostics only and are never attributed to a security tool. Raw query results are stored per window in `metrics.json`. |
 | **JSON event parsers** | Parse Falco and Tetragon JSON output; compute detection latency, event loss, TP/FP/FN/TN against generator ground truth. |
+| **Offline export** (`bench/export.py`, `scripts/run-experiment.sh export`) | Derives `data/processed/windows.csv`, `events.csv`, and `detections.jsonl` strictly from archived raw artifacts, without touching a cluster or re-running anything. The 35-column windows header matches `data/templates/windows-template.csv`. |
 | **Snapshot collector** (`collect-snapshot.sh`, retained and extended) | Per-run inventory: versions, image digests, Helm releases/values/manifests, placement, endpoints, NetworkPolicies, chrony offsets, CPU governor/turbo/mitigations, pod MTU, and cluster state. |
 | **chrony** | Clock synchronization across nodes; offset logged on every run. |
 | **`bpftool`** (exploratory sub-study only) | Per-program eBPF `run_time` / `run_cnt` with `kernel.bpf_stats_enabled=1`, enabled identically across the sub-study runs only. |
+
+Each measurement window stores its raw query map in `metrics.json` (including the supporting stability queries) alongside the Fortio, generator, and runtime-event artifacts. `scripts/run-experiment.sh export --out data/processed` is an offline step: it reads only `data/raw/` and writes `data/processed/windows.csv`, `events.csv`, and `detections.jsonl`. Missing raw files yield blank fields, while corrupt or structurally invalid raw JSON fails the export instead of being silently repaired.
 
 ## Experimental protocol
 
@@ -137,7 +140,7 @@ A run is **invalid** (not an outlier) if any gate G1–G6 fails; every invalid r
 | Phase | Content | State |
 | --- | --- | --- |
 | **1. Research redesign** | Title, RQs, hypotheses, estimands, research design (`docs/research-design.md`), experimental protocol (`docs/experimental-protocol.md`), pre-registration v0, `matrix.yaml` | **Done** (published; related work and threats-to-validity documents still planned) |
-| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | **In progress** (P2.1 core harness, P2.2 runner/gates/cluster backend, and P2.3 manifests/scripts/runtime configuration with offline tests; monitoring, calibration/parity, and pre-pilot review next) |
+| **2. Repository refactoring & measurement infrastructure** | Descriptive case IDs, Falco/Tetragon configuration fixes, Fortio, Prometheus/cAdvisor, parsers, orchestrator, infrastructure-as-code | **In progress** (P2.1 core harness, P2.2 runner/gates/cluster backend, P2.3 manifests/scripts/runtime configuration, and P2.4 monitoring, per-window raw metrics capture, and offline export implemented with offline tests; calibration/parity/sweep tooling and pre-pilot review next) |
 | **3. Pilot experiments** | 3–5 blocks; calibration of `QPS_inter`, `QPS_intra`, `C_inter`, `C_intra`, `R_ref`, sweep levels, window lengths; estimate interaction variance | Planned |
 | **4. Pre-registration v1 & full experiments** | Freeze SESOI and sample size from pilot; confirmatory randomized blocks; archive raw data | Planned |
 | **5. Analysis & publication** | Statistical analysis, figures, paper, Zenodo artifact | Planned |
@@ -162,19 +165,19 @@ kubernetes-security-benchmark/
 │   ├── matrix.yaml                    # single source of truth for cases
 │   ├── workloads.yaml                 # planned
 │   └── profiles.yaml                  # planned
-├── bench/                             # orchestrator core: matrix, design, layout, parsers, stats, CLI
+├── bench/                             # orchestrator core: matrix, design, layout, parsers, stats, export, CLI
 ├── tests/                             # unit tests: python -m unittest discover -s tests
 ├── infrastructure/                    # planned: terraform/, ansible/, kubernetes/
 ├── manifests/                         # network policies, tenant workloads, runtime policy
 ├── runtime/                           # pinned Falco values and Tetragon observation policy
-├── scripts/                           # setup-cluster.sh, configure-case.sh, run-experiment.sh, ...
-├── monitoring/                        # planned: prometheus/, grafana/
+├── scripts/                           # setup-cluster.sh, configure-case.sh, install-monitoring.sh, run-experiment.sh, ...
+├── monitoring/                        # Prometheus config and Kubernetes manifests (Prometheus on cp-1, node_exporter DaemonSet)
 ├── analysis/                          # analyze.py, detection_parser.py (statistical_analysis.py, visualize_results.py planned)
 ├── data/
 │   ├── templates/                     # tracked CSV schemas (data/templates/) for windows.csv and run metadata
 │   ├── raw/                           # planned; gitignored; archived on release
 │   ├── metadata/                      # planned; gitignored (experiment manifest and freeze marker)
-│   └── processed/
+│   └── processed/                     # gitignored; derived by `scripts/run-experiment.sh export` (windows.csv, events.csv, detections.jsonl)
 └── .github/workflows/                 # planned: lint (shellcheck, yamllint, kubeconform)
 ```
 

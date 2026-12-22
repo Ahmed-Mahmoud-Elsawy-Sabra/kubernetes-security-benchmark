@@ -5,6 +5,7 @@ Offline subcommands (no cluster required):
     validate       validate experiments/matrix.yaml
     plan-block     print the seeded plan for one block
     status         summarize block/run state under data/
+    export         derive processed windows.csv, events.csv, detections.jsonl from raw data
     analyze        compute preregistered estimates from processed windows.csv
 
 Cluster execution subcommands (Phase 2.2 runner, :class:`bench.cluster.ClusterBackend`):
@@ -40,6 +41,7 @@ from .design import (
     plan_main_block,
     plan_sweep_block,
 )
+from .export import ExportError, export_data
 from .layout import data_root, read_json, write_json
 from .matrix import Design, MatrixError, REPO_ROOT, load_design
 from .runner import Backend, BackendError, Runner, RunnerError
@@ -267,6 +269,23 @@ def cmd_status(args: argparse.Namespace) -> int:
         f"\nsummary: blocks={summary['blocks']} runs={summary['runs_total']} "
         f"valid={summary['runs_valid']} invalid={summary['runs_invalid']} failed={summary['runs_failed']} pending={summary['runs_pending']}"
     )
+    return EXIT_OK
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    repo_root, root = _resolve_roots(args)
+    if args.out:
+        out = Path(args.out)
+        if not out.is_absolute():
+            out = repo_root / out
+    else:
+        out = root / "processed"
+    try:
+        summary = export_data(root, out)
+    except (ExportError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    _emit({"command": "export", **summary})
     return EXIT_OK
 
 
@@ -632,6 +651,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="show block/run state under data/")
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=cmd_status)
+
+    p_export = sub.add_parser(
+        "export", help="derive processed windows.csv, events.csv and detections.jsonl from raw data"
+    )
+    p_export.add_argument("--out", default=None, help="output directory (default: <data-dir>/processed)")
+    p_export.set_defaults(func=cmd_export)
 
     p_analyze = sub.add_parser("analyze", help="compute estimates from processed windows.csv")
     p_analyze.add_argument("--windows", default="data/processed/windows.csv")

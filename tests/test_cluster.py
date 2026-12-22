@@ -45,7 +45,11 @@ from bench.cluster import (
     parse_pods,
     parse_tracing_policies,
 )
-from bench.prometheus import PrometheusError, build_window_metric_queries
+from bench.prometheus import (
+    PrometheusError,
+    build_supporting_metric_queries,
+    build_window_metric_queries,
+)
 from bench.runner import BackendError, WindowSpec
 from bench.settings import build_settings
 
@@ -1732,10 +1736,27 @@ class WindowExecutionTests(ClusterBackendTestBase):
         )
         self.assertEqual(set(evidence["metrics"]), set(build_window_metric_queries(120.0)))
         self.assertTrue(all(value is not None for value in evidence["metrics"].values()))
-
-        # Prometheus: 10 baseline instant + 10 window metrics + 3 headroom queries.
-        self.assertEqual(len(prometheus.queries), 23)
+        self.assertEqual(
+            set(evidence["supporting_metrics"]), set(build_supporting_metric_queries(120.0))
+        )
+        self.assertEqual(len(evidence["supporting_metrics"]), 8)
+        self.assertTrue(
+            all(value is not None for value in evidence["supporting_metrics"].values())
+        )
         metric_at = evidence["started_at_ns"] / 1e9 + 120.0
+        self.assertEqual(evidence["metrics_at_epoch"], metric_at)
+
+        # Prometheus: 10 baseline instant + 10 window metrics + 3 headroom + 8
+        # supporting stability queries, all window-era queries at metric_at.
+        self.assertEqual(len(prometheus.queries), 31)
+        self.assertEqual(
+            [expression for expression, _ in prometheus.queries[10:20]],
+            list(build_window_metric_queries(120.0).values()),
+        )
+        self.assertEqual(
+            [expression for expression, _ in prometheus.queries[23:]],
+            list(build_supporting_metric_queries(120.0).values()),
+        )
         for expression, at in prometheus.queries[10:]:
             self.assertEqual(at, metric_at)
         for expression, at in prometheus.queries[:10]:
