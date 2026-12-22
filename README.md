@@ -58,6 +58,8 @@ Testable hypotheses (H1–H4, plus an exploratory mechanism hypothesis H5) and t
 - **Calico is excluded from the primary design.** It is deferred to a separate extension so that CNI choice does not confound the layered-interaction question.
 - Legacy case letters `A–E` are retired and must not be reused.
 
+![Layered security architecture: the workload layer feeds the kernel eBPF layer where Cilium NetworkPolicy (off/on) and exactly one runtime observer (Falco or Tetragon) consume the same syscall stream; telemetry and evidence flow into the G1–G6 gates and the estimands. The six cases form the 2×3 grid on the right.](assets/layered-security.svg)
+
 ### What is held constant across all cases
 
 - **Cilium** in every condition (`CILIUM_VERSION` pinned in `.env`; default `1.20.5`), `kubeProxyReplacement=false`, `routingMode=tunnel`, `tunnelProtocol=vxlan`, pod CIDR `10.244.0.0/16`.

@@ -1146,7 +1146,8 @@ class ScriptsAndManifestsTest(unittest.TestCase):
 
         assets = sorted(ASSETS.glob("*.svg"))
         self.assertEqual(
-            {path.name for path in assets}, {"architecture.svg", "measurement-window.svg"}
+            {path.name for path in assets},
+            {"architecture.svg", "layered-security.svg", "measurement-window.svg"},
         )
         for path in assets:
             with self.subTest(path=path.name):
@@ -1180,8 +1181,18 @@ class ScriptsAndManifestsTest(unittest.TestCase):
         self.assertIn('class="playhead"', timeline)
         self.assertIn("@keyframes sweep", timeline)
 
+        layered = (ASSETS / "layered-security.svg").read_text(encoding="utf-8")
+        for case_id in self.design.case_ids:
+            self.assertIn(case_id, layered)
+        for token in ("Cilium datapath", "Falco XOR Tetragon", "NetworkPolicy: off | on"):
+            self.assertIn(token, layered)
+
         readme = _read(REPO_ROOT / "README.md")
-        for name in ("assets/architecture.svg", "assets/measurement-window.svg"):
+        for name in (
+            "assets/architecture.svg",
+            "assets/layered-security.svg",
+            "assets/measurement-window.svg",
+        ):
             self.assertIn(name, readme)
 
     # -- parser constant sync ---------------------------------------------

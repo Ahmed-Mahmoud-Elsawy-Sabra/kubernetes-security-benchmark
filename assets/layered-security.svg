@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="880" viewBox="0 0 1320 880" role="img" aria-labelledby="layers-title layers-desc">
+  <title id="layers-title">Layered security architecture: Cilium NetworkPolicy and one runtime observer across the six cases</title>
+  <desc id="layers-desc">
+    A layered view of the benchmark: workload layer, kernel eBPF layer (Cilium datapath with
+    NetworkPolicy off/on and exactly one runtime observer, Falco or Tetragon), telemetry and
+    evidence, then validity gates and inference. A 2x3 grid shows the six cases base, np, falco,
+    tetragon, np-falco and np-tetragon, and a side panel lists what differs and what is fixed.
+  </desc>
+  <defs>
+    <marker id="arrow-http" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-runtime" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-scrape" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#1d4ed8"/>
+    </marker>
+    <marker id="arrow-evidence" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6d28d9"/>
+    </marker>
+  </defs>
+
+  <rect width="1320" height="880" fill="#ffffff"/>
+
+  <text x="40" y="44" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="24" font-weight="700" fill="#0f172a">Layered security architecture</text>
+  <text x="40" y="70" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" fill="#475569">Cilium NetworkPolicy × one runtime observer (Falco or Tetragon) · 2×3 factorial · observation only</text>
+
+  <!-- ================= workload layer ================= -->
+  <rect x="40" y="110" width="780" height="110" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="60" y="138" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Workload layer</text>
+  <rect x="60" y="155" width="175" height="38" rx="8" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="74" y="172" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">web-w1 · web-w2</text>
+  <text x="74" y="186" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">tenant-a HTTP servers</text>
+  <rect x="245" y="155" width="175" height="38" rx="8" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="259" y="172" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">tenant-b/c web</text>
+  <text x="259" y="186" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">test-client probes</text>
+  <rect x="430" y="155" width="175" height="38" rx="8" fill="#fefce8" stroke="#fde68a"/>
+  <text x="444" y="172" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">probe-generator</text>
+  <text x="444" y="186" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">exec stream at R_ref</text>
+  <rect x="615" y="155" width="185" height="38" rx="8" fill="#fff7ed" stroke="#fed7aa"/>
+  <text x="629" y="172" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">fortio-client</text>
+  <text x="629" y="186" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">per-window HTTP load</text>
+
+  <!-- ================= kernel layer ================= -->
+  <rect x="40" y="260" width="780" height="200" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="60" y="288" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Kernel / eBPF layer</text>
+  <text x="420" y="288" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">same syscall stream · independent consumers</text>
+
+  <rect x="60" y="305" width="740" height="65" rx="8" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="78" y="327" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Cilium datapath (fixed CNI)</text>
+  <text x="78" y="348" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#065f46">NetworkPolicy: off | on</text>
+  <text x="500" y="348" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#047857">same Cilium version and policy set in all cases</text>
+
+  <rect x="60" y="385" width="740" height="65" rx="8" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="78" y="407" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Runtime observation (exactly one tool)</text>
+  <text x="78" y="428" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#92400e">Falco XOR Tetragon · never both</text>
+  <text x="500" y="428" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#b45309">none | falco | tetragon · observe only</text>
+
+  <!-- ================= telemetry ================= -->
+  <rect x="40" y="500" width="780" height="130" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="60" y="528" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Telemetry and evidence</text>
+  <rect x="60" y="545" width="172" height="70" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="74" y="568" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Fortio JSON</text>
+  <text x="74" y="586" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">QPS · p50/p95/p99</text>
+  <text x="74" y="600" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">HTTP errors</text>
+  <rect x="242" y="545" width="172" height="70" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="256" y="568" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Generator JSONL</text>
+  <text x="256" y="586" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">ground-truth emissions</text>
+  <text x="256" y="600" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">scheduled vs actual ns</text>
+  <rect x="424" y="545" width="172" height="70" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="438" y="568" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Falco / Tetragon</text>
+  <text x="438" y="586" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">rule · nonce</text>
+  <text x="438" y="600" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">event timestamp</text>
+  <rect x="606" y="545" width="172" height="70" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="620" y="568" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Prometheus</text>
+  <text x="620" y="586" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">agent / node CPU</text>
+  <text x="620" y="600" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">memory · throttling</text>
+
+  <!-- ================= validity & inference ================= -->
+  <rect x="40" y="670" width="780" height="120" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="60" y="698" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Validity and inference</text>
+  <rect x="60" y="715" width="233" height="58" rx="8" fill="#f5f3ff" stroke="#ddd6fe"/>
+  <text x="74" y="738" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">G1–G6 gates</text>
+  <text x="74" y="756" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">per run and per window</text>
+  <rect x="303" y="715" width="233" height="58" rx="8" fill="#f5f3ff" stroke="#ddd6fe"/>
+  <text x="317" y="738" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Offline export</text>
+  <text x="317" y="756" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">windows.csv · events.csv · detections.jsonl</text>
+  <rect x="546" y="715" width="233" height="58" rx="8" fill="#f5f3ff" stroke="#ddd6fe"/>
+  <text x="560" y="738" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Estimands</text>
+  <text x="560" y="756" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">θ_b per block → R = exp(mean θ)</text>
+
+  <!-- flow arrows between bands -->
+  <path d="M 430 224 V 252" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow-http)"/>
+  <text x="442" y="244" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">syscalls (exec, sockets)</text>
+  <path d="M 430 464 V 492" fill="none" stroke="#b45309" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-runtime)"/>
+  <text x="442" y="484" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">tool JSON · generator JSONL · scrape</text>
+  <path d="M 430 634 V 662" fill="none" stroke="#6d28d9" stroke-width="1.8" marker-end="url(#arrow-evidence)"/>
+  <text x="442" y="654" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#475569">raw evidence → gates → export</text>
+
+  <!-- ================= six cases ================= -->
+  <rect x="860" y="110" width="420" height="320" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="880" y="140" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">The six cases</text>
+  <text x="940" y="168" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">runtime none</text>
+  <text x="1070" y="168" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">Falco</text>
+  <text x="1200" y="168" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">Tetragon</text>
+
+  <text x="880" y="192" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#334155">NetworkPolicy off</text>
+  <rect x="880" y="200" width="120" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="940" y="229" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">base</text>
+  <rect x="1010" y="200" width="120" height="46" rx="8" fill="#fff1f2" stroke="#fecdd3"/>
+  <text x="1070" y="229" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">falco</text>
+  <rect x="1140" y="200" width="120" height="46" rx="8" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="1200" y="229" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">tetragon</text>
+
+  <text x="880" y="272" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#334155">NetworkPolicy on</text>
+  <rect x="880" y="280" width="120" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="940" y="309" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">np</text>
+  <rect x="1010" y="280" width="120" height="46" rx="8" fill="#fff1f2" stroke="#fecdd3"/>
+  <text x="1070" y="309" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">np-falco</text>
+  <rect x="1140" y="280" width="120" height="46" rx="8" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="1200" y="309" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0f172a">np-tetragon</text>
+
+  <text x="880" y="356" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">Cilium fixed in every case · exactly one runtime tool</text>
+  <text x="880" y="374" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">observation only · no blocking actions</text>
+  <text x="880" y="392" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">Falco cells: base · np · falco · np-falco</text>
+  <text x="880" y="410" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">Tetragon cells: base · np · tetragon · np-tetragon</text>
+
+  <!-- ================= differs / fixed ================= -->
+  <rect x="860" y="450" width="420" height="340" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="880" y="480" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">What differs, what is fixed</text>
+
+  <text x="880" y="510" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0f766e">DIFFERS</text>
+  <text x="896" y="532" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">NetworkPolicy: off / on</text>
+  <text x="896" y="552" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Runtime observer: none / Falco / Tetragon</text>
+
+  <text x="880" y="585" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#334155">FIXED</text>
+  <text x="896" y="607" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Cilium CNI and tenant topology</text>
+  <text x="896" y="627" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Workloads, placement, monitoring stack</text>
+  <text x="896" y="647" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">QPS_inter · QPS_intra · R_ref</text>
+  <text x="896" y="667" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Window sequence; order counterbalanced</text>
+
+  <text x="880" y="700" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#b91c1c">NEVER</text>
+  <text x="896" y="718" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">Falco and Tetragon together · enforcement</text>
+
+  <text x="880" y="750" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">One block = all six cases in seeded order;</text>
+  <text x="880" y="766" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#64748b">confirmatory N is even, half of the blocks per window order.</text>
+
+  <!-- ================= legend ================= -->
+  <path d="M 40 840 H 90" fill="none" stroke="#0f766e" stroke-width="2"/>
+  <text x="100" y="845" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">HTTP request</text>
+  <path d="M 240 840 H 290" fill="none" stroke="#b45309" stroke-width="1.8" stroke-dasharray="5 3"/>
+  <text x="300" y="845" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">exec event</text>
+  <path d="M 440 840 H 490" fill="none" stroke="#1d4ed8" stroke-width="1.5" stroke-dasharray="6 4 2 4"/>
+  <text x="500" y="845" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">metrics scrape</text>
+  <path d="M 640 840 H 690" fill="none" stroke="#6d28d9" stroke-width="1.8"/>
+  <text x="700" y="845" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">logs / evidence</text>
+</svg>
