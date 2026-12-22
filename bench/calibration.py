@@ -499,6 +499,13 @@ def run_calibration_session(
             return False
         return True
 
+    def record_window_failure(relative: str, summary: Mapping[str, Any]) -> None:
+        gates = ", ".join(summary.get("failed_gates") or []) or "unknown"
+        report["failure_reasons"].append(f"{relative}: window failed ({gates})")
+        report["failure_reasons"].extend(
+            f"{relative}: {reason}" for reason in summary.get("failure_reasons") or []
+        )
+
     def run_windows() -> None:
         previous_key: str | None = None
         previous_p95: float | None = None
@@ -524,6 +531,7 @@ def run_calibration_session(
             report["levels"].append(_window_record(relative, summary))
             previous_key = relative
             if summary["status"] != RUN_VALID:
+                record_window_failure(relative, summary)
                 return
             qps_max = level
             report["qps_max"] = qps_max
@@ -559,6 +567,7 @@ def run_calibration_session(
             report["replicates"].append(_window_record(relative, summary))
             previous_key = relative
             if summary["status"] != RUN_VALID:
+                record_window_failure(relative, summary)
                 return
             p95 = _as_float(summary.get("latency_p95_ms"))
             if p95 is None:
