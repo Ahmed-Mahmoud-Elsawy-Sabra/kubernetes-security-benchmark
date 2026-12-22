@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-labelledby="win-title win-desc">
+  <title id="win-title">Measurement timeline of one run with two sequential topology windows</title>
+  <desc id="win-desc">
+    An animated playhead sweeps across one run: warm-up and measurement for window 1, a quiescence
+    period, then warm-up and measurement for window 2. Durations are candidate values from the
+    experiment matrix and are not to scale. Gates G4 and G5 are evaluated in each window.
+  </desc>
+  <style><![CDATA[
+    .playhead { animation: sweep 16s linear infinite; }
+    @keyframes sweep { from { transform: translateX(60px); } to { transform: translateX(1140px); } }
+    .rec { animation: blink 2s ease-in-out infinite; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+    @media (prefers-reduced-motion: reduce) { .playhead, .rec { animation: none; } }
+  ]]></style>
+
+  <rect width="1200" height="300" fill="#ffffff"/>
+
+  <text x="40" y="40" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#0f172a">One run: two topology windows, sequential</text>
+  <text x="40" y="64" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" fill="#475569">candidate durations from experiments/matrix.yaml · HTTP at QPS_t with the runtime stream at R_ref · not to scale</text>
+
+  <!-- window brackets -->
+  <path d="M 60 98 V 92 H 522.86 V 98" fill="none" stroke="#94a3b8" stroke-width="1.2"/>
+  <text x="291.43" y="86" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">window 1</text>
+  <path d="M 677.14 98 V 92 H 1140 V 98" fill="none" stroke="#94a3b8" stroke-width="1.2"/>
+  <text x="908.57" y="86" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">window 2</text>
+
+  <!-- timeline segments -->
+  <rect x="60" y="120" width="154.29" height="52" fill="#e2e8f0" stroke="#ffffff" stroke-width="2"/>
+  <rect x="214.29" y="120" width="308.57" height="52" fill="#0f766e" stroke="#ffffff" stroke-width="2"/>
+  <rect x="522.86" y="120" width="154.29" height="52" fill="#e2e8f0" stroke="#ffffff" stroke-width="2"/>
+  <rect x="677.14" y="120" width="154.29" height="52" fill="#e2e8f0" stroke="#ffffff" stroke-width="2"/>
+  <rect x="831.43" y="120" width="308.57" height="52" fill="#0f766e" stroke="#ffffff" stroke-width="2"/>
+
+  <text x="137.14" y="143" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#475569">warm-up</text>
+  <text x="137.14" y="159" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#64748b">60 s · discarded</text>
+  <text x="368.57" y="143" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">measurement</text>
+  <text x="368.57" y="159" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#ccfbf1">120 s · recorded</text>
+  <text x="600" y="143" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#475569">quiescence</text>
+  <text x="600" y="159" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#64748b">60 s</text>
+  <text x="754.29" y="143" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#475569">warm-up</text>
+  <text x="754.29" y="159" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="#64748b">60 s · discarded</text>
+  <text x="985.71" y="143" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff">measurement</text>
+  <text x="985.71" y="159" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#ccfbf1">120 s · recorded</text>
+
+  <!-- recording dots -->
+  <circle class="rec" cx="226.29" cy="130" r="4" fill="#fecaca"/>
+  <circle class="rec" cx="843.43" cy="130" r="4" fill="#fecaca"/>
+
+  <!-- notes under the bar -->
+  <text x="368.57" y="192" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#0f766e">t = inter or intra (block order)</text>
+  <text x="600" y="192" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">load stopped</text>
+  <text x="985.71" y="192" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#0f766e">t = the other topology</text>
+
+  <!-- gate chips -->
+  <rect x="60" y="210" width="150" height="28" rx="14" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="135" y="229" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">pre: G1 · G2 · G6</text>
+  <rect x="318" y="210" width="101" height="28" rx="14" fill="#ccfbf1" stroke="#5eead4"/>
+  <text x="368.5" y="229" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#0f766e">G4 · G5</text>
+  <rect x="935" y="210" width="101" height="28" rx="14" fill="#ccfbf1" stroke="#5eead4"/>
+  <text x="985.5" y="229" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#0f766e">G4 · G5</text>
+  <rect x="1040" y="210" width="100" height="28" rx="14" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="1090" y="229" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#334155">post: G1 · G6</text>
+
+  <!-- animated playhead -->
+  <g class="playhead">
+    <line x1="0" y1="112" x2="0" y2="244" stroke="#dc2626" stroke-width="2" opacity="0.8"/>
+    <circle cx="0" cy="112" r="4" fill="#dc2626"/>
+  </g>
+
+  <text x="60" y="278" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">G4 and G5 are evaluated in each window · G1, G2, G6 before the first window · G1 and G6 after the last one · windows never run concurrently</text>
+</svg>

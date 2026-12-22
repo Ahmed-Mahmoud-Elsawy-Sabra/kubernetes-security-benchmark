@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="800" viewBox="0 0 1320 800" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Testbed architecture of the Kubernetes layered security benchmark</title>
+  <desc id="arch-desc">
+    Three nodes: cp-1 runs Prometheus; worker-1 runs web-w1, the per-window Fortio client and the
+    probe generator; worker-2 runs web-w2 plus the tenant-b and tenant-c probe workloads. Cilium
+    runs in every case, exactly one runtime tool (Falco or Tetragon) observes process executions,
+    and Prometheus scrapes node_exporter and kubelet cAdvisor every second.
+  </desc>
+  <defs>
+    <marker id="arrow-http" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-runtime" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-scrape" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#1d4ed8"/>
+    </marker>
+  </defs>
+
+  <rect width="1320" height="800" fill="#ffffff"/>
+
+  <text x="40" y="44" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="24" font-weight="700" fill="#0f172a">Testbed architecture</text>
+  <text x="40" y="70" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" fill="#475569">Cilium in every case · 2×3 factorial: NetworkPolicy off/on × runtime none/Falco/Tetragon · runtime tools observation-only</text>
+
+  <!-- cp-1 -->
+  <rect x="40" y="100" width="1240" height="110" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="60" y="130" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">cp-1 · control plane</text>
+  <rect x="60" y="146" width="300" height="50" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="76" y="168" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">Prometheus v3.5.0</text>
+  <text x="76" y="186" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">monitoring namespace · :9090</text>
+  <rect x="380" y="146" width="280" height="50" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="396" y="168" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">node_exporter v1.9.1</text>
+  <text x="396" y="186" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">DaemonSet · every node</text>
+  <text x="680" y="166" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">metrics scrape: node_exporter + kubelet cAdvisor</text>
+  <text x="680" y="184" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">1 s interval · 900 ms timeout · 15 d retention</text>
+
+  <!-- metrics scrape bus -->
+  <path d="M 210 196 V 230 H 1100" fill="none" stroke="#1d4ed8" stroke-width="1.5" stroke-dasharray="6 4 2 4"/>
+  <path d="M 210 230 V 246" fill="none" stroke="#1d4ed8" stroke-width="1.5" stroke-dasharray="6 4 2 4" marker-end="url(#arrow-scrape)"/>
+  <path d="M 1100 230 V 246" fill="none" stroke="#1d4ed8" stroke-width="1.5" stroke-dasharray="6 4 2 4" marker-end="url(#arrow-scrape)"/>
+  <text x="400" y="224" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8">metrics scrape · 1 s</text>
+
+  <!-- worker-1 -->
+  <rect x="40" y="250" width="520" height="470" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="60" y="282" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">worker-1</text>
+  <rect x="400" y="260" width="140" height="26" rx="13" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="470" y="277" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#047857">Cilium agent</text>
+
+  <rect x="60" y="310" width="360" height="70" rx="8" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="78" y="340" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0f172a">web-w1</text>
+  <text x="78" y="360" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">tenant-a · nginx · Service :80 · intra-node target</text>
+
+  <rect x="60" y="410" width="360" height="70" rx="8" fill="#fff7ed" stroke="#fed7aa"/>
+  <text x="78" y="440" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0f172a">fortio-client</text>
+  <text x="78" y="460" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">tenant-a · per-window Job · pinned to worker-1</text>
+
+  <rect x="60" y="510" width="360" height="70" rx="8" fill="#fefce8" stroke="#fde68a"/>
+  <text x="78" y="540" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0f172a">probe-generator</text>
+  <text x="78" y="560" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">tenant-a · HTTP :8080 · exec stream at R_ref</text>
+
+  <rect x="60" y="615" width="360" height="46" rx="8" fill="#fffbeb" stroke="#fcd34d" stroke-dasharray="5 3"/>
+  <text x="240" y="634" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400e">Falco XOR Tetragon</text>
+  <text x="240" y="650" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#92400e">observation only · no blocking actions</text>
+
+  <!-- intra-node HTTP -->
+  <path d="M 240 410 V 384" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow-http)"/>
+  <text x="250" y="401" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#0f766e">intra-node HTTP</text>
+
+  <!-- runtime exec events -->
+  <path d="M 240 580 V 611" fill="none" stroke="#b45309" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-runtime)"/>
+  <text x="250" y="601" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#b45309">exec events</text>
+
+  <!-- worker-2 -->
+  <rect x="680" y="250" width="520" height="470" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="700" y="282" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">worker-2</text>
+  <rect x="1040" y="260" width="140" height="26" rx="13" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="1110" y="277" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#047857">Cilium agent</text>
+
+  <rect x="700" y="310" width="220" height="70" rx="8" fill="#f0fdfa" stroke="#99f6e4"/>
+  <text x="718" y="340" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#0f172a">web-w2</text>
+  <text x="718" y="360" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">tenant-a · Service :80</text>
+
+  <rect x="700" y="420" width="220" height="60" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="718" y="446" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">web</text>
+  <text x="718" y="464" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">tenant-b</text>
+  <rect x="700" y="492" width="220" height="60" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="718" y="518" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">test-client</text>
+  <text x="718" y="536" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">tenant-b</text>
+
+  <rect x="940" y="420" width="220" height="60" rx="8" fill="#f5f3ff" stroke="#ddd6fe"/>
+  <text x="958" y="446" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">web</text>
+  <text x="958" y="464" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">tenant-c</text>
+  <rect x="940" y="492" width="220" height="60" rx="8" fill="#f5f3ff" stroke="#ddd6fe"/>
+  <text x="958" y="518" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f172a">test-client</text>
+  <text x="958" y="536" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">tenant-c</text>
+
+  <rect x="700" y="615" width="460" height="46" rx="8" fill="#fffbeb" stroke="#fcd34d" stroke-dasharray="5 3"/>
+  <text x="930" y="634" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#92400e">Falco XOR Tetragon</text>
+  <text x="930" y="650" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10.5" fill="#92400e">observation only · no blocking actions</text>
+
+  <!-- inter-node HTTP -->
+  <path d="M 420 445 H 620 V 345 H 696" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow-http)"/>
+  <rect x="452" y="430" width="96" height="16" fill="#ffffff"/>
+  <text x="500" y="442" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#0f766e">inter-node HTTP</text>
+
+  <!-- legend -->
+  <path d="M 40 756 H 90" fill="none" stroke="#0f766e" stroke-width="2"/>
+  <text x="100" y="761" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">HTTP load</text>
+  <path d="M 220 756 H 270" fill="none" stroke="#b45309" stroke-width="1.8" stroke-dasharray="5 3"/>
+  <text x="280" y="761" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">runtime exec events</text>
+  <path d="M 450 756 H 500" fill="none" stroke="#1d4ed8" stroke-width="1.5" stroke-dasharray="6 4 2 4"/>
+  <text x="510" y="761" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">metrics scrape</text>
+</svg>
