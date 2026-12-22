@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="980" viewBox="0 0 1440 980" role="img" aria-labelledby="title desc">
+  <title id="title">Layered security model and experimental conditions</title>
+  <desc id="desc">Cilium is the fixed CNI and datapath in all six cases. Kubernetes NetworkPolicy is switched off or on at the network enforcement layer. Exactly one runtime observer, Falco or Tetragon, or none, observes process execution events. The workload and probe generator provide HTTP load and ground truth. Prometheus collects infrastructure metrics, while runtime event records and generator logs are parsed offline. The six cells form a two by three factorial design.</desc>
+  <defs>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10Z" fill="#0f766e"/></marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10Z" fill="#1d4ed8"/></marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10Z" fill="#b45309"/></marker>
+    <style>
+      text{font-family:Segoe UI,Helvetica,Arial,sans-serif;fill:#0f172a}
+      .muted{fill:#475569}.small{font-size:13px}.tiny{font-size:11px}
+      .head{font-size:19px;font-weight:700}.node{fill:#fff;stroke:#cbd5e1;stroke-width:1.4}
+      .layer{fill:#f8fafc;stroke:#cbd5e1;stroke-width:1.4}
+      .teal{fill:#f0fdfa;stroke:#5eead4}.blue{fill:#eff6ff;stroke:#bfdbfe}
+      .amber{fill:#fffbeb;stroke:#fcd34d}.purple{fill:#f5f3ff;stroke:#ddd6fe}
+      .arrow{fill:none;stroke-width:2;marker-end:url(#arr-teal)}
+      .metrics{fill:none;stroke:#1d4ed8;stroke-width:1.8;stroke-dasharray:7 5;marker-end:url(#arr-blue)}
+      .events{fill:none;stroke:#b45309;stroke-width:1.8;stroke-dasharray:5 4;marker-end:url(#arr-amber)}
+    </style>
+  </defs>
+  <rect width="1440" height="980" fill="#ffffff"/>
+  <text x="48" y="52" font-size="27" font-weight="700">Layered security model</text>
+  <text x="48" y="80" class="muted" font-size="15">Fixed Cilium datapath · NetworkPolicy enforcement factor · runtime observation factor · measurement and ground-truth paths</text>
+
+  <!-- Workload and network datapath -->
+  <rect x="48" y="112" width="1344" height="260" rx="16" class="layer"/>
+  <text x="72" y="145" class="head">1 · Workload and network datapath</text>
+  <rect x="78" y="174" width="250" height="146" rx="11" class="teal"/>
+  <text x="98" y="204" font-size="16" font-weight="700">Traffic generator</text>
+  <text x="98" y="230" class="small">Fortio · tenant-a</text>
+  <text x="98" y="253" class="small">Fixed open-loop HTTP load</text>
+  <text x="98" y="276" class="small">inter / intra windows</text>
+  <text x="98" y="300" class="tiny muted">QPS_inter · QPS_intra</text>
+
+  <rect x="420" y="174" width="590" height="146" rx="11" class="blue"/>
+  <text x="445" y="204" font-size="16" font-weight="700">Cilium CNI · present in every case</text>
+  <rect x="448" y="222" width="250" height="76" rx="8" fill="#fff" stroke="#93c5fd"/>
+  <text x="465" y="249" font-size="14" font-weight="700">Network datapath</text>
+  <text x="465" y="273" class="small">Pod-to-pod forwarding</text>
+  <rect x="725" y="222" width="255" height="76" rx="8" fill="#fff" stroke="#93c5fd"/>
+  <text x="742" y="249" font-size="14" font-weight="700">Kubernetes NetworkPolicy</text>
+  <text x="742" y="273" class="small">OFF or ON by experimental case</text>
+
+  <rect x="1100" y="174" width="250" height="146" rx="11" class="teal"/>
+  <text x="1120" y="204" font-size="16" font-weight="700">Application targets</text>
+  <text x="1120" y="232" class="small">web-w1 · worker-1</text>
+  <text x="1120" y="255" class="small">web-w2 · worker-2</text>
+  <text x="1120" y="286" class="tiny muted">same tenant · HTTP :80</text>
+
+  <path d="M328 247 H412" class="arrow"/>
+  <path d="M1010 247 H1092" class="arrow"/>
+  <text x="370" y="231" text-anchor="middle" class="tiny" fill="#0f766e">HTTP</text>
+  <text x="1050" y="231" text-anchor="middle" class="tiny" fill="#0f766e">allowed / denied</text>
+
+  <!-- Runtime observation layer -->
+  <rect x="48" y="398" width="1344" height="214" rx="16" class="layer"/>
+  <text x="72" y="432" class="head">2 · Runtime observation layer</text>
+  <rect x="78" y="460" width="270" height="112" rx="10" class="amber"/>
+  <text x="98" y="491" font-size="15" font-weight="700">Probe generator</text>
+  <text x="98" y="516" class="small">Controlled Python exec stream</text>
+  <text x="98" y="540" class="small">Unique nonce per event</text>
+  <text x="98" y="559" class="tiny muted">Ground-truth emission log</text>
+
+  <rect x="420" y="460" width="260" height="112" rx="10" class="amber"/>
+  <text x="440" y="491" font-size="15" font-weight="700">Kernel event source</text>
+  <text x="440" y="516" class="small">Process execution activity</text>
+  <text x="440" y="540" class="small">Same reference event stream</text>
+  <text x="440" y="559" class="tiny muted">R_ref · all six cases</text>
+
+  <rect x="760" y="460" width="250" height="112" rx="10" class="purple"/>
+  <text x="780" y="491" font-size="15" font-weight="700">Falco observer</text>
+  <text x="780" y="516" class="small">OR</text>
+  <text x="780" y="540" class="small">Tetragon observer</text>
+  <text x="780" y="559" class="tiny muted">Exactly one, or none · observe only</text>
+
+  <rect x="1100" y="460" width="250" height="112" rx="10" class="blue"/>
+  <text x="1120" y="491" font-size="15" font-weight="700">Archived evidence</text>
+  <text x="1120" y="516" class="small">Runtime JSON event records</text>
+  <text x="1120" y="540" class="small">No enforcement / blocking</text>
+  <text x="1120" y="559" class="tiny muted">Parsed and matched offline</text>
+
+  <path d="M348 516 H412" class="events"/>
+  <path d="M680 516 H752" class="events"/>
+  <path d="M1010 516 H1092" class="events"/>
+  <text x="716" y="499" text-anchor="middle" class="tiny muted">exec events</text>
+
+  <!-- Monitoring and analysis -->
+  <rect x="48" y="638" width="1344" height="126" rx="16" class="layer"/>
+  <text x="72" y="672" class="head">3 · Measurement, monitoring and analysis</text>
+  <rect x="78" y="692" width="360" height="48" rx="8" class="blue"/>
+  <text x="258" y="722" text-anchor="middle" font-size="14" font-weight="700">Prometheus · node_exporter · cAdvisor</text>
+  <rect x="540" y="692" width="360" height="48" rx="8" class="teal"/>
+  <text x="720" y="722" text-anchor="middle" font-size="14" font-weight="700">Raw per-window artifacts</text>
+  <rect x="1002" y="692" width="348" height="48" rx="8" class="purple"/>
+  <text x="1176" y="722" text-anchor="middle" font-size="14" font-weight="700">Offline parsers and estimands</text>
+  <path d="M438 716 H532" class="metrics"/>
+  <path d="M900 716 H994" class="events"/>
+  <path d="M258 638 V620 H258 V580" class="metrics"/>
+  <path d="M1225 612 V630 H720 V684" class="events"/>
+  <text x="450" y="699" class="tiny muted">1 s scrape</text>
+  <text x="945" y="699" class="tiny muted">archived JSON + logs</text>
+
+  <!-- Factorial matrix -->
+  <text x="48" y="812" class="head">2 × 3 experimental matrix</text>
+  <text x="48" y="837" class="small muted">Cilium is fixed throughout. The two factors below define the six descriptive case IDs.</text>
+  <rect x="48" y="856" width="1344" height="92" rx="12" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="76" y="882" class="tiny muted" font-weight="700">NETWORKPOLICY</text>
+  <text x="310" y="882" class="tiny muted" font-weight="700">RUNTIME = NONE</text>
+  <text x="665" y="882" class="tiny muted" font-weight="700">RUNTIME = FALCO</text>
+  <text x="1030" y="882" class="tiny muted" font-weight="700">RUNTIME = TETRAGON</text>
+  <text x="76" y="912" font-size="13" font-weight="700">OFF</text>
+  <text x="310" y="912" font-size="13">base</text>
+  <text x="665" y="912" font-size="13">falco</text>
+  <text x="1030" y="912" font-size="13">tetragon</text>
+  <text x="76" y="938" font-size="13" font-weight="700">ON</text>
+  <text x="310" y="938" font-size="13">np</text>
+  <text x="665" y="938" font-size="13">np-falco</text>
+  <text x="1030" y="938" font-size="13">np-tetragon</text>
+</svg>

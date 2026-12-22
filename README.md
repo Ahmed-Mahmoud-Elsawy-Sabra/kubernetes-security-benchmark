@@ -6,7 +6,7 @@
 [![Research status](https://img.shields.io/badge/status-research%20design%20%2F%20pre--registration-0f766e?style=flat-square)](#project-status)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[Research question](#research-question) · [Design](#experimental-design) · [Estimand](#primary-estimand-performance-interaction) · [Protocol](#experimental-protocol) · [Status](#project-status) · [Repository layout](#repository-layout)
+[Research question](#research-question) · [Design](#experimental-design) · [Architecture](#layered-security-model) · [Estimand](#primary-estimand-performance-interaction) · [Protocol](#experimental-protocol) · [Status](#project-status) · [Repository layout](#repository-layout)
 
 ---
 
@@ -73,6 +73,19 @@ Testable hypotheses (H1–H4, plus an exploratory mechanism hypothesis H5) and t
 ![Testbed architecture: cp-1 runs Prometheus, worker-1 runs web-w1, the per-window Fortio client and the probe generator, worker-2 runs web-w2 and the tenant-b/c probe workloads, Cilium runs in every case, and exactly one observation-only runtime tool is installed](assets/architecture.svg)
 
 The diagram follows the placement constants in `bench/settings.py` (`PLACEMENT_PLAN`): `web-w1`, `probe-generator` and the per-window Fortio Job on `worker-1`; `web-w2` and the tenant-b/c probe workloads on `worker-2`; Prometheus on `cp-1`. Cilium runs in every case, and exactly one runtime tool (Falco or Tetragon, observation only) is installed per case.
+
+### Layered security model
+
+![Layered security model: fixed Cilium datapath, optional Kubernetes NetworkPolicy enforcement, optional Falco or Tetragon runtime observation, and the measurement pipeline across all six factorial conditions](assets/layered-security-architecture.svg)
+
+The model separates the two experimental factors rather than treating the tools as interchangeable controls:
+
+- **Network layer:** Cilium is the fixed CNI in every case. The standard Kubernetes NetworkPolicy set is either off or on; it changes network-flow enforcement, not runtime process observation.
+- **Runtime layer:** no runtime observer, Falco, or Tetragon. When present, exactly one tool runs in observation-only mode and records process-execution events; neither tool is configured to block or signal workloads.
+- **Measurement path:** Fortio supplies topology-specific fixed-QPS HTTP load. The probe generator emits nonce-tagged execution events and a ground-truth log. Prometheus collects infrastructure metrics; archived runtime JSON and generator logs are matched offline by the parsers.
+- **Factorial comparison:** the six cells are `base`, `np`, `falco`, `tetragon`, `np-falco`, and `np-tetragon`. The combined cells support the pre-registered interaction contrasts; the diagram does not imply measured outcomes.
+
+The diagram is a conceptual view of the experimental factors and evidence paths. Node placement and workload details remain defined by `bench/settings.py`, `experiments/matrix.yaml`, and the protocol documents.
 
 ## Primary estimand: performance interaction
 
@@ -163,7 +176,7 @@ kubernetes-security-benchmark/
 │
 ├── README.md                          # this file
 ├── LICENSE
-├── assets/                            # architecture and measurement-timeline diagrams (SVG)
+├── assets/                            # testbed, layered-security, and measurement-timeline diagrams (SVG)
 ├── .env.example                       # pinned tool versions
 ├── docs/
 │   ├── research-design.md             # research design (what and why)
