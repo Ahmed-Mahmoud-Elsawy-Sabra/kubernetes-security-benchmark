@@ -52,6 +52,7 @@ from .prometheus import (
     PrometheusClient,
     PrometheusError,
     build_instant_stabilization_queries,
+    build_supporting_metric_queries,
     build_window_metric_queries,
     container_cpu_query,
     container_throttled_periods_query,
@@ -1508,6 +1509,16 @@ class ClusterBackend(Backend):
             for key, expression in queries.items()
         }
 
+    def _collect_supporting_metrics(
+        self, at_epoch: float, window_seconds: float
+    ) -> dict[str, Any]:
+        """Stability-only metrics (node steal, monitor stack, control plane)."""
+        queries = build_supporting_metric_queries(window_seconds)
+        return {
+            key: self._prom_scalar(expression, at=at_epoch)
+            for key, expression in queries.items()
+        }
+
     def _sample_stabilization_metrics(self) -> dict[str, float | None]:
         at_epoch = self._clock() / 1_000_000_000.0
         samples: dict[str, float | None] = {}
@@ -1649,6 +1660,9 @@ class ClusterBackend(Backend):
             headroom = self._collect_headroom(
                 fortio_pod, generator_pod, metric_at, spec.measurement_seconds
             )
+            supporting_metrics = self._collect_supporting_metrics(
+                metric_at, spec.measurement_seconds
+            )
 
             return {
                 "started_at_ns": started_at_ns,
@@ -1662,6 +1676,8 @@ class ClusterBackend(Backend):
                 "chrony": {"start": chrony_start, "end": chrony_end},
                 "headroom": headroom,
                 "metrics": metrics,
+                "supporting_metrics": supporting_metrics,
+                "metrics_at_epoch": metric_at,
             }
         finally:
             self._safe_stop_generator()

@@ -1,0 +1,48 @@
+# Candidate Prometheus configuration for the 2x3 layered-security benchmark.
+#
+# A 1 s scrape interval is a candidate frozen in pre-registration v1
+# (protocol §11.2). Prometheus runs as a single-replica Deployment pinned to
+# cp-1 (hostNetwork, port 9090); node_exporter runs as a DaemonSet on every
+# node (hostNetwork, port 9100) and kubelet cAdvisor is scraped directly over
+# HTTPS with the pod's service-account token.
+#
+# Both node-level scrape jobs relabel ``instance`` and ``node`` to the
+# Kubernetes node name so that the PromQL selectors
+# ``instance=~"worker-1(:.*)?"`` used by bench.prometheus match consistently.
+global:
+  scrape_interval: 1s
+  scrape_timeout: 900ms
+  evaluation_interval: 1s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - 127.0.0.1:9090
+
+  - job_name: kubelet-cadvisor
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      insecure_skip_verify: true
+    kubernetes_sd_configs:
+      - role: node
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: instance
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node
+
+  - job_name: node-exporter
+    kubernetes_sd_configs:
+      - role: node
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_node_name]
+        regex: (.+)
+        target_label: __address__
+        replacement: ${1}:9100
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: instance
+      - source_labels: [__meta_kubernetes_node_name]
+        target_label: node

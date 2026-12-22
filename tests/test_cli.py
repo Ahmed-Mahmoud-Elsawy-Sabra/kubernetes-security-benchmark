@@ -34,6 +34,7 @@ from bench.design import (
     plan_main_block,
     plan_sweep_block,
 )
+from bench.export import EVENTS_COLUMNS, WINDOWS_COLUMNS
 from bench.layout import write_json
 from bench.matrix import DEFAULT_MATRIX_PATH, REPO_ROOT, load_design
 from bench.runner import BackendError, Runner
@@ -1245,6 +1246,122 @@ class AnalyzeCommandTests(unittest.TestCase):
             self.assertEqual(code, EXIT_USAGE)
             self.assertEqual(out, "")
             self.assertIn("error:", err)
+
+
+class ExportCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.data = self.root / "data"
+        block = self.data / "raw" / "blocks" / "block-001"
+        write_json(block / "block.json", {"block_id": "block-001", "block_index": 1})
+        self.run_path = block / "run-01-base"
+        write_json(
+            self.run_path / "run.json",
+            {
+                "run_id": "b001-r01-base",
+                "block_id": "block-001",
+                "block_index": 1,
+                "case_id": "base",
+                "network_policy": "off",
+                "runtime": "none",
+                "status": "valid",
+                "attempt": 1,
+            },
+        )
+        self.window_path = self.run_path / "inter"
+        write_json(
+            self.window_path / "window.json",
+            {
+                "run_id": "b001-r01-base",
+                "block_id": "block-001",
+                "case_id": "base",
+                "window_id": "inter",
+                "topology": "inter-node",
+                "order_in_run": 1,
+                "attempt": 1,
+                "qps_target": 60.0,
+                "event_rate_target": 10.0,
+                "measurement_seconds": 120.0,
+                "started_at_ns": 1_790_000_000_000_000_000,
+                "ended_at_ns": 1_790_000_120_000_000_000,
+                "status": "valid",
+                "failure_reasons": [],
+            },
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_export_defaults_to_processed_dir(self) -> None:
+        with mock.patch(
+            "bench.cli.make_backend", side_effect=AssertionError("cluster must not be used")
+        ):
+            code, out, err = run_cli("--repo-root", str(self.root), "export")
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        out_dir = self.data / "processed"
+        self.assertEqual(payload["command"], "export")
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["data_root"], str(self.data))
+        self.assertEqual(payload["out"], str(out_dir))
+        self.assertEqual(
+            payload["counts"],
+            {"blocks": 1, "runs": 1, "windows": 1, "events": 0, "detections": 0},
+        )
+        self.assertEqual(
+            payload["files"],
+            {
+                "windows_csv": str(out_dir / "windows.csv"),
+                "events_csv": str(out_dir / "events.csv"),
+                "detections_jsonl": str(out_dir / "detections.jsonl"),
+            },
+        )
+        for path in payload["files"].values():
+            self.assertTrue(Path(path).is_file(), path)
+        with (out_dir / "windows.csv").open("r", encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            self.assertEqual(tuple(reader.fieldnames or []), WINDOWS_COLUMNS)
+            rows = list(reader)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["run_id"], "b001-r01-base")
+        self.assertEqual(rows[0]["gate_status"], "valid")
+        self.assertEqual(rows[0]["latency_p95_ms"], "")
+        self.assertEqual(rows[0]["case_id"], "base")
+        events_header = (out_dir / "events.csv").read_text(encoding="utf-8").splitlines()[0]
+        self.assertEqual(tuple(events_header.split(",")), EVENTS_COLUMNS)
+        self.assertEqual((out_dir / "detections.jsonl").read_text(encoding="utf-8"), "")
+
+    def test_export_custom_out_relative_to_repo_root(self) -> None:
+        code, out, err = run_cli(
+            "--repo-root", str(self.root), "export", "--out", "exports/run-1"
+        )
+        self.assertEqual(code, EXIT_OK, err)
+        payload = json.loads(out)
+        target = self.root / "exports" / "run-1"
+        self.assertEqual(payload["out"], str(target))
+        self.assertTrue((target / "windows.csv").is_file())
+        self.assertTrue((target / "events.csv").is_file())
+        self.assertTrue((target / "detections.jsonl").is_file())
+        self.assertFalse((self.data / "processed").exists())
+
+    def test_export_corrupt_raw_file_exits_failed(self) -> None:
+        (self.run_path / "run.json").write_text("{broken", encoding="utf-8")
+        code, out, err = run_cli("--repo-root", str(self.root), "export")
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertEqual(out, "")
+        self.assertIn("error:", err)
+        self.assertIn("run.json", err)
+        self.assertFalse((self.data / "processed" / "windows.csv").exists())
+
+    def test_export_invalid_window_json_exits_failed(self) -> None:
+        (self.window_path / "window.json").write_text("[]", encoding="utf-8")
+        code, out, err = run_cli("--repo-root", str(self.root), "export")
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertEqual(out, "")
+        self.assertIn("window.json", err)
+        self.assertIn("must be an object", err)
 
 
 class EntryPointTests(unittest.TestCase):

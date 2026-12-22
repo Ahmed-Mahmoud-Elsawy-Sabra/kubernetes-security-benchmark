@@ -51,6 +51,7 @@ from .gates import (
 )
 from .layout import block_dir, read_json, write_json
 from .matrix import Design
+from .prometheus import build_supporting_metric_queries, build_window_metric_queries
 from .settings import RETRY_BACKOFF_SECONDS, ExperimentSettings
 
 RUN_IN_PROGRESS = "in_progress"
@@ -1003,14 +1004,33 @@ class Runner:
             "chrony": evidence.get("chrony"),
             "headroom": evidence.get("headroom"),
             "metrics": evidence.get("metrics") or {},
+            "supporting_metrics": evidence.get("supporting_metrics") or {},
             "gates": {"G4": g4.to_dict(), "G5": g5.to_dict()},
             "status": RUN_VALID if not failed_gates else RUN_INVALID,
             "failed_gates": failed_gates,
             "failure_reasons": failure_reasons,
         }
+        metrics_doc = {
+            "run_id": spec.run_id,
+            "block_id": spec.block_id,
+            "case_id": spec.case_id,
+            "window_id": spec.window_id,
+            "topology": spec.topology,
+            "phase": spec.phase,
+            "attempt": record.get("attempt"),
+            "measurement_seconds": spec.measurement_seconds,
+            "started_at_ns": started_at_ns,
+            "ended_at_ns": ended_at_ns,
+            "metrics_at_epoch": evidence.get("metrics_at_epoch"),
+            "queries": build_window_metric_queries(spec.measurement_seconds),
+            "metrics": dict(evidence.get("metrics") or {}),
+            "supporting_queries": build_supporting_metric_queries(spec.measurement_seconds),
+            "supporting_metrics": dict(evidence.get("supporting_metrics") or {}),
+            "headroom": evidence.get("headroom"),
+        }
+        write_json(window_path / "metrics.json", metrics_doc)
         write_json(window_path / "window.json", window_doc)
 
-        duration_s = max((ended_at_ns - started_at_ns) / 1e9, 0.0)
         return {
             "status": window_doc["status"],
             "order_in_run": spec.order_in_run,
@@ -1024,7 +1044,11 @@ class Runner:
             "latency_p99_ms": None if fortio_summary is None else fortio_summary.get("p99_ms"),
             "http_ok_requests": None if fortio_summary is None else fortio_summary.get("ok_requests"),
             "events_emitted": len(emitted),
-            "event_rate_achieved": None if duration_s <= 0 else len(emitted) / duration_s,
+            "event_rate_achieved": (
+                None
+                if spec.measurement_seconds <= 0
+                else len(emitted) / spec.measurement_seconds
+            ),
             "events_matched": None if detection_summary is None else detection_summary.get("matched_unique"),
             "event_loss_pct": None if detection_summary is None else detection_summary.get("loss_pct"),
             "detection_latency_p50_ms": (

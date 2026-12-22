@@ -280,7 +280,29 @@ def make_window_evidence(
             "generator_cpu_cores": 0.1,
             "generator_cpu_limit_cores": 0.5,
         },
-        "metrics": {},
+        "metrics": {
+            "agent_cpu_cores_falco": 0.05,
+            "agent_memory_mib_falco": 200.0,
+            "agent_cpu_cores_tetragon": 0.06,
+            "agent_memory_mib_tetragon": 220.0,
+            "agent_cpu_cores_cilium": 0.08,
+            "agent_memory_mib_cilium": 150.0,
+            "node_cpu_pct_worker1": 25.0,
+            "node_memory_pct_worker1": 40.0,
+            "node_cpu_pct_worker2": 25.0,
+            "node_memory_pct_worker2": 40.0,
+        },
+        "supporting_metrics": {
+            "node_cpu_steal_pct_worker1": 0.0,
+            "node_cpu_steal_pct_worker2": 0.0,
+            "monitor_cpu_cores_prometheus": 0.02,
+            "monitor_memory_mib_prometheus": 150.0,
+            "monitor_cpu_cores_node_exporter": 0.005,
+            "monitor_memory_mib_node_exporter": 20.0,
+            "control_plane_cpu_cores": 0.15,
+            "control_plane_memory_mib": 300.0,
+        },
+        "metrics_at_epoch": ended_ns / 1e9,
     }
 
 
@@ -526,7 +548,7 @@ class FullBlockTests(RunnerTestBase):
                 ("intra", 40.0, "http://web-w1.tenant-a.svc.cluster.local/", "intra-node"),
             ):
                 window_path = run_path / window_id
-                for name in ("window.json", "fortio.json", "generator.jsonl"):
+                for name in ("window.json", "fortio.json", "generator.jsonl", "metrics.json"):
                     self.assertTrue((window_path / name).is_file(), f"{window_path / name}")
                 doc = self.read_json(window_path / "window.json")
                 self.assertEqual(doc["status"], "valid")
@@ -543,6 +565,29 @@ class FullBlockTests(RunnerTestBase):
                 self.assertAlmostEqual(doc["fortio"]["p50_ms"], 2.0)
                 self.assertAlmostEqual(doc["fortio"]["p95_ms"], dto_p95 := 8.0)
                 self.assertEqual(doc["fortio"]["ok_requests"], int(round(qps_target * 120)))
+                self.assertEqual(len(doc["metrics"]), 10)
+                self.assertEqual(len(doc["supporting_metrics"]), 8)
+                self.assertAlmostEqual(doc["supporting_metrics"]["monitor_cpu_cores_prometheus"], 0.02)
+                raw_metrics = self.read_json(window_path / "metrics.json")
+                self.assertEqual(raw_metrics["run_id"], planned["run_id"])
+                self.assertEqual(raw_metrics["block_id"], "block-001")
+                self.assertEqual(raw_metrics["case_id"], planned["case_id"])
+                self.assertEqual(raw_metrics["window_id"], window_id)
+                self.assertEqual(raw_metrics["topology"], topology)
+                self.assertEqual(raw_metrics["phase"], "main")
+                self.assertEqual(raw_metrics["attempt"], 1)
+                self.assertEqual(raw_metrics["measurement_seconds"], 120.0)
+                self.assertEqual(raw_metrics["started_at_ns"], doc["started_at_ns"])
+                self.assertEqual(raw_metrics["ended_at_ns"], doc["ended_at_ns"])
+                self.assertEqual(raw_metrics["metrics_at_epoch"], doc["ended_at_ns"] / 1e9)
+                self.assertEqual(set(raw_metrics["queries"]), set(raw_metrics["metrics"]))
+                self.assertEqual(
+                    set(raw_metrics["supporting_queries"]),
+                    set(raw_metrics["supporting_metrics"]),
+                )
+                self.assertEqual(len(raw_metrics["supporting_queries"]), 8)
+                self.assertIsNotNone(raw_metrics["headroom"])
+                self.assertEqual(raw_metrics["headroom"], doc["headroom"])
                 lines = (window_path / "generator.jsonl").read_text(encoding="utf-8").strip().splitlines()
                 self.assertEqual(len(lines), 1200)
                 summary_row = record["windows"][window_id]
@@ -659,6 +704,39 @@ class FullBlockTests(RunnerTestBase):
         cooldown_entry = next(e for e in record["state_history"] if e["state"] == "cooldown")
         self.assertEqual(cooldown_entry["status"], "warning")
         self.assertIn("cooldown probe failed", cooldown_entry["detail"])
+
+    def test_event_rate_achieved_uses_measurement_seconds_not_elapsed(self) -> None:
+        class ExtendedSettleBackend(FakeBackend):
+            """Adds post-window settle slack to ended_at_ns (as the real backend does)."""
+
+            def run_window(self, spec: WindowSpec, window_path: Path) -> dict[str, Any]:
+                evidence = super().run_window(spec, window_path)
+                evidence["ended_at_ns"] += 1_500_000_000
+                evidence["metrics_at_epoch"] = evidence["ended_at_ns"] / 1e9
+                return evidence
+
+        backend = ExtendedSettleBackend(self.design)
+        runner = self.make_runner(backend)
+        summary = runner.run_main_block(block_index=1, kind="pilot", window_order="inter-first")
+        self.assertEqual(summary["status"], "completed")
+        for run in summary["runs"]:
+            self.assertEqual(run["status"], "valid")
+        plan = self.read_json(self.block_path / "block.json")
+        for planned in plan["runs"]:
+            run_path = self.block_path / planned["run_dir"]
+            record = self.read_run(run_path)
+            for window_id in ("inter", "intra"):
+                row = record["windows"][window_id]
+                elapsed_s = (row["ended_at_ns"] - row["started_at_ns"]) / 1e9
+                self.assertAlmostEqual(elapsed_s, 121.5)
+                self.assertEqual(row["events_emitted"], 1200)
+                # 1200 events / 120 s measurement = 10.0, not 1200 / 121.5.
+                self.assertAlmostEqual(row["event_rate_achieved"], 10.0)
+                window_doc = self.read_json(run_path / window_id / "window.json")
+                self.assertTrue(window_doc["gates"]["G5"]["passed"])
+                self.assertAlmostEqual(
+                    window_doc["gates"]["G5"]["evidence"]["event_rate_achieved"], 10.0
+                )
 
 
 class RetryTests(RunnerTestBase):

@@ -21,6 +21,10 @@ fi
 : "${PYTHON_IMAGE:=python:3.13-slim}"
 : "${FORTIO_IMAGE:=fortio/fortio:1.77.0}"
 
+# Pinned monitoring stack images (keep identical across cases and studies).
+: "${PROMETHEUS_IMAGE:=prom/prometheus:v3.5.0}"
+: "${NODE_EXPORTER_IMAGE:=prom/node-exporter:v1.9.1}"
+
 : "${PYTHON_BIN:=}"
 
 log() { printf '[%s] %s\n' "$(date -Is)" "$*"; }
