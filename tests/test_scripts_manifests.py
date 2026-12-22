@@ -1096,6 +1096,23 @@ class ScriptsAndManifestsTest(unittest.TestCase):
         self.assertIn("export --out data/processed", wrapper)
         self.assertIn("export", _script("run-experiment.sh"))
 
+    def test_readme_and_migration_plan_reflect_p2_5(self) -> None:
+        readme = _read(REPO_ROOT / "README.md")
+        for token in ("P2.5", "calibrate-qps", "parity-test"):
+            self.assertIn(token, readme)
+        plan = _read(REPO_ROOT / "docs" / "migration-plan.md")
+        for token in (
+            "PR #6",
+            "### 4.6 P2.5 implementation record",
+            "| **P2.5** |",
+            "bench/calibration.py",
+            "bench/parity.py",
+        ):
+            self.assertIn(token, plan)
+        wrapper = _script("run-experiment.sh")
+        self.assertIn("calibrate-qps", wrapper)
+        self.assertIn("parity-test", wrapper)
+
     def test_readme_and_migration_plan_reflect_p2_3(self) -> None:
         readme = _read(REPO_ROOT / "README.md")
         self.assertIn("P2.3", readme)

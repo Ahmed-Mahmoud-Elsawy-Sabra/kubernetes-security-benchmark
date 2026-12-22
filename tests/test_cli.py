@@ -1,9 +1,8 @@
 """Tests for bench.cli, the module entry point, and the official wrapper.
 
-No test in this file needs a Kubernetes cluster: execution subcommands are
-exercised through the patched ``make_backend``/``make_runner`` factories and an
-in-memory ``FakeBackend``. Only ``calibrate-qps`` and ``parity-test`` remain
-P2.5 stubs that return EXIT_NOT_AVAILABLE (3) without touching anything.
+No test in this file needs a Kubernetes cluster: execution subcommands and
+the calibration/parity sessions are exercised through the patched
+``make_backend``/``make_runner`` factories and an in-memory ``FakeBackend``.
 """
 
 from __future__ import annotations
@@ -1181,30 +1180,162 @@ class PreflightAndFailureTests(ExecutionTestBase):
         self.assertEqual(self.backend.calls[-1], ("close",))
 
 
-class ExecuteStubTests(unittest.TestCase):
-    """Only the P2.5 calibration/parity commands are still stubs."""
+class CalibrationCommandTests(ExecutionTestBase):
+    LADDER = "10,20,30,40,50,60,70,80"
 
-    def assert_stub(self, *argv: str) -> None:
-        code, out, err = run_cli(*argv)
-        self.assertEqual(code, EXIT_NOT_AVAILABLE, err)
+    def calibration_args(self, *extra: str) -> tuple[str, ...]:
+        return (
+            "calibrate-qps",
+            "--topology",
+            "inter",
+            "--connections",
+            "8",
+            "--ladder",
+            self.LADDER,
+            *extra,
+        )
+
+    def test_calibration_session_completes(self) -> None:
+        code, out, err = self.run_exec(*self.calibration_args())
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "calibrate-qps")
+        self.assertEqual(payload["kind"], "calibration")
+        self.assertEqual(payload["data_root"], str(self.data))
+        self.assertEqual(payload["status"], "completed")
+        self.assertTrue(payload["passed"])
+        self.assertEqual(payload["topology"], "inter")
+        self.assertEqual(payload["case_id"], "base")
+        self.assertEqual(payload["preflight"], {"cluster": True})
+        report = payload["report"]
+        self.assertEqual(report["session_id"], payload["session_id"])
+        self.assertEqual(report["session_dir"], payload["session_dir"])
+        self.assertEqual(report["qps_max"], 80.0)
+        self.assertEqual(report["qps"], 50.0)
+        self.assertTrue((Path(payload["session_dir"]) / "calibration.json").is_file())
+        self.assertTrue((Path(payload["session_dir"]) / "manifest-fragment.json").is_file())
+
+        _, config, repo_root = self.make_backend_calls[0]
+        self.assertEqual(repo_root, self.root)
+        self.assertEqual(config.kind, "calibration")
+        self.assertEqual(config.topology, "inter")
+        self.assertEqual(config.connections, 8)
+        self.assertEqual(config.ladder, (10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0))
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+    def test_calibration_gate_failure_exits_1_without_stderr(self) -> None:
+        self.backend.fail_probe_cases["base"] = 1
+        code, out, err = self.run_exec(*self.calibration_args())
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "failed")
+        self.assertFalse(payload["passed"])
+        self.assertEqual(payload["report"]["levels"], [])
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+    def test_calibration_backend_error_recorded(self) -> None:
+        self.backend.raise_on_window = 1
+        code, out, err = self.run_exec(*self.calibration_args())
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "failed")
+        self.assertTrue(
+            any("backend error" in reason for reason in payload["report"]["failure_reasons"])
+        )
+
+    def test_calibration_preflight_unavailable_exits_3(self) -> None:
+        def unavailable() -> dict[str, Any]:
+            raise BackendUnavailable("kubectl cannot reach the API server")
+
+        self.backend.preflight = unavailable  # type: ignore[method-assign]
+        code, out, err = self.run_exec(*self.calibration_args())
+        self.assertEqual(code, EXIT_NOT_AVAILABLE)
         self.assertEqual(out, "")
-        self.assertIn("P2.5", err)
         self.assertIn("no experiment was executed", err)
+        self.assertFalse(self.data.exists())
+        self.assertEqual(self.backend.calls, [("close",)])
 
-    def test_p25_commands_return_not_available(self) -> None:
-        self.assert_stub("calibrate-qps", "--topology", "inter")
-        self.assert_stub("calibrate-qps", "--topology", "intra")
-        self.assert_stub("parity-test")
-        self.assert_stub("parity-test", "--case", "falco")
-        self.assert_stub("parity-test", "--case", "np-tetragon")
+    def test_calibration_preflight_error_exits_1(self) -> None:
+        def failing() -> dict[str, Any]:
+            raise BackendError("prometheus is down")
 
-    def test_p25_command_validation_errors(self) -> None:
-        for case_id in ("base", "np", "A"):
+        self.backend.preflight = failing  # type: ignore[method-assign]
+        code, out, err = self.run_exec(*self.calibration_args())
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertEqual(out, "")
+        self.assertIn("preflight failed", err)
+        self.assertIn("prometheus is down", err)
+        self.assertFalse(self.data.exists())
+
+    def test_calibration_argument_validation(self) -> None:
+        for argv in (
+            ("calibrate-qps", "--connections", "8", "--ladder", self.LADDER),
+            ("calibrate-qps", "--topology", "inter", "--ladder", self.LADDER),
+            ("calibrate-qps", "--topology", "inter", "--connections", "8"),
+            ("calibrate-qps", "--topology", "primary", "--connections", "8", "--ladder", self.LADDER),
+        ):
+            with self.subTest(argv=argv):
+                with self.assertRaises(SystemExit):
+                    run_cli("--repo-root", str(self.root), *argv)
+
+        for connections, ladder in (("0", self.LADDER), ("8", "10,20,30")):
+            with self.subTest(connections=connections, ladder=ladder):
+                code, out, err = self.run_exec(
+                    "calibrate-qps", "--topology", "inter",
+                    "--connections", connections, "--ladder", ladder,
+                )
+                self.assertEqual((code, out), (EXIT_USAGE, ""))
+                self.assertNotEqual(err, "")
+        self.assertEqual(self.make_backend_calls, [])
+        self.assertFalse(self.data.exists())
+
+
+class ParityCommandTests(ExecutionTestBase):
+    def test_parity_session_completes(self) -> None:
+        code, out, err = self.run_exec("parity-test", "--case", "falco")
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["command"], "parity-test")
+        self.assertEqual(payload["kind"], "parity")
+        self.assertEqual(payload["data_root"], str(self.data))
+        self.assertEqual(payload["status"], "completed")
+        self.assertTrue(payload["passed"])
+        self.assertEqual(payload["case_id"], "falco")
+        report = payload["report"]
+        self.assertEqual(report["probe_count"], 100)
+        self.assertEqual(report["evaluation"]["attributed"], 100)
+        self.assertTrue((Path(payload["session_dir"]) / "parity.json").is_file())
+        self.assertTrue((Path(payload["session_dir"]) / "validity" / "validity.json").is_file())
+
+        _, config, _ = self.make_backend_calls[0]
+        self.assertEqual(config.kind, "parity")
+        self.assertEqual(config.case_id, "falco")
+        self.assertEqual(config.tool, "falco")
+        self.assertEqual(self.backend.calls[-1], ("close",))
+
+    def test_parity_requires_a_runtime_case(self) -> None:
+        for case_id in (None, "base", "np", "A"):
             with self.subTest(case=case_id):
-                code, out, err = run_cli("parity-test", "--case", case_id)
-                self.assertEqual(code, EXIT_USAGE)
-                self.assertEqual(out, "")
+                argv = ("parity-test",) if case_id is None else ("parity-test", "--case", case_id)
+                code, out, err = self.run_exec(*argv)
+                self.assertEqual((code, out), (EXIT_USAGE, ""))
                 self.assertIn("runtime case", err)
+        self.assertEqual(self.make_backend_calls, [])
+        self.assertFalse(self.data.exists())
+
+    def test_parity_mismatch_exits_1_without_stderr(self) -> None:
+        self.backend.fail_validity_cases["falco"] = 1
+        code, out, err = self.run_exec("parity-test", "--case", "falco")
+        self.assertEqual(code, EXIT_FAILED)
+        self.assertEqual(err, "")
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "failed")
+        self.assertFalse(payload["passed"])
+        self.assertFalse(payload["report"]["evaluation"]["passed"])
 
 
 class AnalyzeCommandTests(unittest.TestCase):

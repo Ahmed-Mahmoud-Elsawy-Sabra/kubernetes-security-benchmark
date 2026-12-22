@@ -15,8 +15,9 @@ Cluster execution subcommands (Phase 2.2 runner, :class:`bench.cluster.ClusterBa
     run-pilot        execute a pilot batch (3-5 blocks, calibration only)
     run-confirmatory execute a frozen confirmatory batch (even N >= 2)
 
-``calibrate-qps`` and ``parity-test`` are recognised and validated here but
-exit with code 3 until the calibration/parity tooling is implemented (P2.5).
+``calibrate-qps`` and ``parity-test`` are single-case Phase 2.5 sessions: the
+QPS calibration ladder on the calibrated case, and the tagged-probe parity
+check on a runtime case. Both require a cluster.
 
 Exit codes: 0 success, 1 execution failure, 2 usage/configuration error,
 3 cluster or runtime service not available.
@@ -29,10 +30,15 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from . import __version__
 from .analysis import analyze_windows_csv
+from .calibration import (
+    CalibrationConfig,
+    build_calibration_config,
+    run_calibration_session,
+)
 from .design import (
     DesignError,
     WINDOW_INTER_FIRST,
@@ -44,6 +50,7 @@ from .design import (
 from .export import ExportError, export_data
 from .layout import data_root, read_json, write_json
 from .matrix import Design, MatrixError, REPO_ROOT, load_design
+from .parity import ParityConfig, build_parity_config, run_parity_session
 from .runner import Backend, BackendError, Runner, RunnerError
 from .settings import ExperimentSettings, build_settings
 from .stats import DEFAULT_ALPHA, DEFAULT_N_BOOT, DEFAULT_N_PERM, DEFAULT_SESOI
@@ -97,8 +104,13 @@ def _emit(payload: object) -> None:
 # --------------------------------------------------------------------------
 # cluster factories (patched in tests to avoid a live cluster)
 # --------------------------------------------------------------------------
-def make_backend(design: Design, settings: ExperimentSettings, *, repo_root: Path) -> Backend:
-    """Build the cluster backend for an execution command."""
+def make_backend(
+    design: Design,
+    settings: ExperimentSettings | CalibrationConfig | ParityConfig,
+    *,
+    repo_root: Path,
+) -> Backend:
+    """Build the cluster backend for an execution command or session."""
     from .cluster import ClusterBackend
 
     return ClusterBackend(design, settings, repo_root=repo_root)
@@ -579,28 +591,103 @@ def cmd_run_confirmatory(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------
-# P2.5 stubs
+# calibration / parity sessions (P2.5)
 # --------------------------------------------------------------------------
-def _not_available(name: str, detail: str) -> int:
-    print(
-        f"error: '{name}' {detail}\n"
-        "This build implements calibration/parity tooling in P2.5; no experiment was executed.",
-        file=sys.stderr,
+def _execute_session(
+    *,
+    command: str,
+    design: Design,
+    config: CalibrationConfig | ParityConfig,
+    root: Path,
+    repo_root: Path,
+    run_session: Callable[[Backend], dict[str, Any]],
+    extras: Mapping[str, Any] | None = None,
+) -> int:
+    """Preflight the backend, run one session, print a JSON summary."""
+    from .cluster import BackendUnavailable
+
+    try:
+        backend = make_backend(design, config, repo_root=repo_root)
+    except BackendUnavailable as exc:
+        return _cluster_unavailable(exc)
+    except (BackendError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+    try:
+        try:
+            preflight = backend.preflight()
+        except BackendUnavailable as exc:
+            return _cluster_unavailable(exc)
+        except (BackendError, OSError) as exc:
+            print(f"error: preflight failed: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+
+        failure: str | None = None
+        try:
+            report = run_session(backend)
+        except (RunnerError, BackendError, OSError) as exc:
+            failure = str(exc)
+            report = None
+        passed = bool(report and report.get("passed"))
+        payload: dict[str, Any] = {
+            "command": command,
+            "kind": config.kind,
+            "data_root": str(root),
+            "status": "completed" if passed else "failed",
+            "preflight": preflight,
+            "session_id": None if report is None else report.get("session_id"),
+            "session_dir": None if report is None else report.get("session_dir"),
+            "report": report,
+            "passed": passed,
+        }
+        if extras:
+            payload.update(extras)
+        _emit(payload)
+        if failure is not None:
+            print(f"error: {failure}", file=sys.stderr)
+        return EXIT_OK if passed else EXIT_FAILED
+    finally:
+        try:
+            backend.close()
+        except Exception:  # pragma: no cover - defensive cleanup
+            pass
+
+
+def cmd_calibrate_qps(args: argparse.Namespace) -> int:
+    design = load_design(args.matrix)
+    repo_root, root = _resolve_roots(args)
+    config = build_calibration_config(
+        design,
+        topology=args.topology,
+        connections=args.connections,
+        ladder=args.ladder,
+        data_root=root,
     )
-    return EXIT_NOT_AVAILABLE
+    return _execute_session(
+        command="calibrate-qps",
+        design=design,
+        config=config,
+        root=root,
+        repo_root=repo_root,
+        run_session=lambda backend: run_calibration_session(design, config, backend),
+        extras={"topology": config.topology, "case_id": config.case_id},
+    )
 
 
-def cmd_execute_stub(args: argparse.Namespace) -> int:
-    design = load_design(getattr(args, "matrix", None))
-    if args.command == "parity-test":
-        case_id = getattr(args, "case", None)
-        if case_id is not None and case_id not in design.runtime_case_ids:
-            print(
-                f"error: parity-test requires a runtime case ({', '.join(design.runtime_case_ids)}), got {case_id!r}",
-                file=sys.stderr,
-            )
-            return EXIT_USAGE
-    return _not_available(args.command, "needs the calibration/parity tooling (P2.5)")
+def cmd_parity_test(args: argparse.Namespace) -> int:
+    design = load_design(args.matrix)
+    repo_root, root = _resolve_roots(args)
+    config = build_parity_config(design, case_id=args.case, data_root=root)
+    return _execute_session(
+        command="parity-test",
+        design=design,
+        config=config,
+        root=root,
+        repo_root=repo_root,
+        run_session=lambda backend: run_parity_session(design, config, backend),
+        extras={"case_id": config.case_id},
+    )
 
 
 # --------------------------------------------------------------------------
@@ -668,13 +755,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("--seed", type=int, default=20261220)
     p_analyze.set_defaults(func=cmd_analyze)
 
-    p_cal = sub.add_parser("calibrate-qps", help="run QPS calibration on base (needs cluster; P2.5)")
+    p_cal = sub.add_parser(
+        "calibrate-qps", help="run the QPS ladder on the calibrated case (needs a cluster)"
+    )
     p_cal.add_argument("--topology", choices=("inter", "intra"), required=True)
-    p_cal.set_defaults(func=cmd_execute_stub)
+    p_cal.add_argument(
+        "--connections", type=int, required=True, help="fixed Fortio connection count C_<topology>"
+    )
+    p_cal.add_argument(
+        "--ladder", required=True, help="comma-separated ascending QPS levels (at least 8)"
+    )
+    p_cal.set_defaults(func=cmd_calibrate_qps)
 
-    p_parity = sub.add_parser("parity-test", help="run the Falco/Tetragon parity session (needs cluster; P2.5)")
-    p_parity.add_argument("--case", default=None)
-    p_parity.set_defaults(func=cmd_execute_stub)
+    p_parity = sub.add_parser(
+        "parity-test", help="run the Falco/Tetragon parity session (needs a cluster)"
+    )
+    p_parity.add_argument("--case", default=None, help="runtime case to test (required)")
+    p_parity.set_defaults(func=cmd_parity_test)
 
     p_block = sub.add_parser("run-block", help="execute one main six-case block (needs a cluster)")
     p_block.add_argument("--index", type=int, required=True)

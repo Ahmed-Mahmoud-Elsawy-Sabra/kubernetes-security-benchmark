@@ -295,7 +295,7 @@ def _resolve_loads(
     )
 
 
-def _resolve_windows(design: Design) -> WindowSettings:
+def resolve_windows(design: Design) -> WindowSettings:
     raw = design.raw.get("measurement_windows") or {}
     sweep = design.raw.get("event_rate_sweep") or {}
     warmup = _positive_number(raw.get("warmup_seconds"), "measurement_windows.warmup_seconds")
@@ -319,7 +319,7 @@ def _resolve_windows(design: Design) -> WindowSettings:
     )
 
 
-def _resolve_thresholds(design: Design) -> Thresholds:
+def resolve_thresholds(design: Design) -> Thresholds:
     calibration = design.raw.get("qps_calibration") or {}
     headroom = calibration.get("fortio_headroom") or {}
     reference = design.raw.get("runtime_reference_stream") or {}
@@ -398,8 +398,8 @@ def build_settings(
         kind=kind,
         master_seed=manifest_seed or "",
         loads=loads,
-        windows=_resolve_windows(design),
-        thresholds=_resolve_thresholds(design),
+        windows=resolve_windows(design),
+        thresholds=resolve_thresholds(design),
         manifest_path=manifest_path(data_root) if manifest else None,
         prereg_frozen=frozen,
     )
