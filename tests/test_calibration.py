@@ -339,6 +339,10 @@ class SessionTests(CalibrationTestBase):
         self.assertFalse(report["levels"][-1]["passed"])
         self.assertIn("G5", report["levels"][-1]["failed_gates"])
         self.assertEqual(report["replicates"], [])
+        self.assertTrue(
+            any("ladder/level-03" in reason for reason in report["failure_reasons"]),
+            report["failure_reasons"],
+        )
         self.assertFalse((Path(report["session_dir"]) / "manifest-fragment.json").exists())
 
     def test_session_pre_gate_failure_runs_no_windows(self) -> None:

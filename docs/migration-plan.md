@@ -29,6 +29,7 @@ Where this document and those five disagree, the five win and this document is w
 | 2026-12-21 | PR #4: Phase 2.3 — Cilium-only setup scripts, tenant/probe-generator/Fortio manifests, matched-scope Falco values and observation-only Tetragon policy, case reconciliation (`configure-case.sh`), G2 probes, runtime log capture, extended snapshot collector, data templates, legacy deletions, offline script/manifest/generator tests | PR #4 |
 | 2026-12-22 | PR #5: Phase 2.4 — Prometheus/node_exporter monitoring stack and installer, supporting stability PromQL, per-window raw `metrics.json` with supporting metrics and event-rate alignment, offline export to `windows.csv`/`events.csv`/`detections.jsonl` (`bench/export.py`, CLI `export`), export and monitoring tests, docs update | PR #5 |
 | 2026-12-22 | PR #6: Phase 2.5 — QPS calibration ladder (`calibrate-qps`), Falco/Tetragon parity session (`parity-test`), shared per-window collection helper, session layout/JSONL helpers, sweep runner review, calibration/parity tests, docs update | PR #6 |
+| 2026-12-22 | PR #7: Phase 2.6 pre-pilot review — reproducibility check on a fresh clone, schema cross-check against protocol §12.2, calibration failure-reason reporting, package inventory and README requirements, review record (§4.7) | PR #7 |
 
 ### 1.2 State of each part of the repository
 
@@ -228,7 +229,7 @@ All deleted files remain available at tag `v0.1.0-scaffold`
 | **P2.3** | Environment and workload validation: Cilium-only setup, manifests, `configure-case.sh`, new workloads, runtime matched-scope config, G1/G2/G6/G3 probes | On a live testbed: `base` and `np` reconcile; all six cases pass G1/G2/G6; runtime cases pass G3 | **Implemented** (PR #4; offline tests pass; live-testbed validation pending — no live cluster available) |
 | **P2.4** | Measurement pipeline: Fortio windows, generator, Prometheus queries, snapshot collector, collection and parsing into `data/raw`; monitoring stack; offline export to `data/processed` | On a live testbed: one full run of each case produces complete raw artifacts and valid `run.json` | **Implemented** (PR #5; offline tests pass; raw `metrics.json` + supporting stability queries + `bench/export.py` export included; live-testbed validation pending — no live cluster available) |
 | **P2.5** | Calibration/parity tooling: QPS ladder (`calibrate-qps`), parity test (`parity-test`), sweep runner | Ladder and parity commands run end-to-end on `base`/runtime cases; parity yields exactly one attributed record per probe | **Implemented** (PR #6; offline tests pass; sweep runner reviewed and already covered since P2.2; live-testbed validation pending — no live cluster available) |
-| **P2.6** | Pre-pilot review: reproducibility check, schema validation, documentation updates | User approval before any pilot block | Planned |
+| **P2.6** | Pre-pilot review: reproducibility check, schema validation, documentation updates | User approval before any pilot block | **Review complete** (PR #7; awaiting user approval) |
 
 ### 4.1 Acceptance criteria before moving to the pilot
 
@@ -444,3 +445,39 @@ below are **candidates** frozen in pre-registration v1.
 - `tests/test_parity.py` (19 tests): runtime-case validation, session directory collisions, full attribution, Tetragon case, missing tool record/emission, 0-based seqs, duplicates, misattribution, unexpected nonces, parse errors, rejected emissions, tool health/identity, non-runtime case, passing session archive, pre-gate failure, mismatch, and backend error.
 - `tests/test_cli.py` adds 9 calibration/parity CLI tests (session success, gate failure, backend error, preflight exit codes, argument validation, runtime-case requirement, parity mismatch) replacing the two P2.5 stub tests; the `tests/test_runner.py` validity fixture now numbers probes from 1 like the real generator.
 - Full suite: **376 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of calibration and parity sessions remains for a live testbed.
+
+### 4.7 P2.6 pre-pilot review record
+
+Review performed on `main` after PR #6. No benchmark data exists; no results or novelty claims are made.
+
+#### Reproducibility
+
+- Working tree clean; no generated data tracked (`data/` contains only `data/templates/*.csv`; `data/raw`, `data/processed`, `data/metadata` are gitignored and absent).
+- Fresh `git clone` of `main`: **377 offline tests pass** (`python -m unittest discover -s tests`) with no cluster, network access, or untracked files.
+- `python -m bench validate` accepts `experiments/matrix.yaml` (`v2-2x3`, 6 cases, 2 interactions, 7 secondary contrasts); `python -m bench status` on an empty data root is clean.
+- Tag `v0.1.0-scaffold` still points at `69a0539` (retired scaffold recoverable).
+- Requirements are Python >= 3.12 plus PyYAML (now stated in the README); `scripts/run-experiment.sh` probes both before running.
+
+#### Schema validation
+
+- `data/templates/windows-template.csv` equals the 35-column `bench.export.WINDOWS_COLUMNS` (tested); the 14-column `EVENTS_COLUMNS` and 9-field `DETECTIONS_FIELDS` equal protocol §12.2 exactly.
+- `block.json` and `run.json` writers contain the protocol §12.2 draft fields (block identity, order, seeds, version, commit, start time, runs; run identity, attempt, status, failed gates, window order, placements, snapshot reference, timestamps) and are exercised by the runner tests.
+- No separate `schemas/` tree exists: the draft schemas are encoded as code constants and dataclasses and validated by tests. Standalone JSON Schema files for `block.json`/`run.json` remain a pre-registration v1 item (§3.5 target partially deferred by this decision).
+- Manifest schema is enforced by `bench.settings` when loads/seed/freeze values are required; no manifest exists yet (it is created during the pilot).
+
+#### Documentation
+
+- README status/measurement stack/layout, the migration-plan changelog/status/§4.3–§4.6, and the wrapper header reflect P2.1–P2.5; all relative links resolve; no results or novelty claims appear anywhere.
+- `bench/__init__.py` module inventory now lists `bench.calibration`/`bench.parity`.
+- Calibration sessions now copy each failing window's gate reasons into `calibration.json` (previously only the per-level records carried them).
+
+#### Open items before the pilot
+
+- Live testbed validation of case reconciliation, G2 probes, snapshot collection, monitoring scraping, runtime log capture, full windows, the calibration ladder, and the parity session (no live cluster in this environment).
+- Tetragon live caveat (§4.4): confirm whether the `sys_execve` kprobe emits `process_kprobe` with caller attribution or `process_exec`; adjust the policy/parser before the pilot if needed.
+- Protocol §13.2 lists `post_checks (G1, G4, G6)` while preregistration §3.8 defines G4 per measurement window (start and end). The runner follows the preregistration (G4 per window; G1/G6 as post checks); the wording is to be resolved in pre-registration v1.
+- The explicit calibration ladder levels, `C_inter`/`C_intra`, and the frozen parity constants are recorded when calibration runs on the testbed.
+
+#### Status
+
+Review complete (PR #7); **awaiting user approval before any pilot block**.

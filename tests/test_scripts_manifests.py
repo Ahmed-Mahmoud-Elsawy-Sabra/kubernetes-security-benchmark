@@ -1096,6 +1096,18 @@ class ScriptsAndManifestsTest(unittest.TestCase):
         self.assertIn("export --out data/processed", wrapper)
         self.assertIn("export", _script("run-experiment.sh"))
 
+    def test_readme_and_migration_plan_reflect_p2_6(self) -> None:
+        readme = _read(REPO_ROOT / "README.md")
+        for token in ("P2.6", "PyYAML"):
+            self.assertIn(token, readme)
+        plan = _read(REPO_ROOT / "docs" / "migration-plan.md")
+        for token in (
+            "### 4.7 P2.6 pre-pilot review record",
+            "| **P2.6** |",
+            "awaiting user approval",
+        ):
+            self.assertIn(token, plan)
+
     def test_readme_and_migration_plan_reflect_p2_5(self) -> None:
         readme = _read(REPO_ROOT / "README.md")
         for token in ("P2.5", "calibrate-qps", "parity-test"):

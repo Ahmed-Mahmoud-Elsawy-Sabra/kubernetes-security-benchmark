@@ -14,6 +14,7 @@ experimental protocol (docs/experimental-protocol.md) for matrix v2-2x3:
 - per-run state machine and retries      (bench.runner)
 - Kubernetes/Prometheus adapters         (bench.cluster, bench.prometheus)
 - raw-to-processed data export           (bench.export)
+- QPS calibration / parity sessions     (bench.calibration, bench.parity)
 - command line interface                 (bench.cli, scripts/run-experiment.sh)
 
 Cluster adapters (bench.cluster, bench.prometheus) are imported only by the
