@@ -7,3 +7,4 @@
 *.yaml text eol=lf
 *.yml text eol=lf
 *.csv text eol=lf
+*.svg text eol=lf

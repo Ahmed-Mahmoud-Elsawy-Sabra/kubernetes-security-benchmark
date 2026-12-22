@@ -30,6 +30,7 @@ Where this document and those five disagree, the five win and this document is w
 | 2026-12-22 | PR #5: Phase 2.4 — Prometheus/node_exporter monitoring stack and installer, supporting stability PromQL, per-window raw `metrics.json` with supporting metrics and event-rate alignment, offline export to `windows.csv`/`events.csv`/`detections.jsonl` (`bench/export.py`, CLI `export`), export and monitoring tests, docs update | PR #5 |
 | 2026-12-22 | PR #6: Phase 2.5 — QPS calibration ladder (`calibrate-qps`), Falco/Tetragon parity session (`parity-test`), shared per-window collection helper, session layout/JSONL helpers, sweep runner review, calibration/parity tests, docs update | PR #6 |
 | 2026-12-22 | PR #7: Phase 2.6 pre-pilot review — reproducibility check on a fresh clone, schema cross-check against protocol §12.2, calibration failure-reason reporting, package inventory and README requirements, review record (§4.7) | PR #7 |
+| 2026-12-23 | PR #8: Visual assets — architecture SVG and animated measurement-timeline SVG under `assets/`, README architecture section and protocol timeline, offline SVG validation tests | PR #8 |
 
 ### 1.2 State of each part of the repository
 
@@ -43,6 +44,7 @@ Where this document and those five disagree, the five win and this document is w
 | Legacy analysis (`analysis/summarize.py`) | Yes | **Removed** in PR #4; superseded by `analysis/analyze.py` |
 | Legacy data templates (`data/*.csv`) | Yes | **Removed** in PR #4; replaced by `data/templates/*.csv` matching protocol §12.2 |
 | `docs/related-work.md`, `docs/threats-to-validity.md`, `docs/deviations.md` | No | Planned; not Phase 2 blockers |
+| Visual assets (`assets/`) | Yes (PR #8) | Architecture and measurement-timeline SVGs replace the retired A–E graphic; they depict the design only, never results |
 | Orchestrator core + cluster adapters (`bench/`, `tests/`, `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`) | Yes (PR #2, PR #3) | P2.1 + P2.2 done: offline commands (`validate`, `plan-block`, `status`, `analyze`) and execution subcommands wired through the runner/cluster backend; live cluster path not yet exercised |
 | Measurement pipeline and export (`bench/runner.py`, `bench/cluster.py`, `bench/prometheus.py`, `bench/export.py`, `bench/cli.py`) | Yes (PR #5) | P2.4 implemented: per-window raw `metrics.json` (window + supporting stability queries), generator/event export rules, offline `export` command; live cluster path not yet exercised |
 | Calibration/parity tooling (`bench/calibration.py`, `bench/parity.py`, CLI `calibrate-qps`/`parity-test`) | Yes (PR #6) | P2.5 implemented: QPS ladder + replicate CV on `base` per topology, 100-probe parity session with strict attribution; live cluster path not yet exercised |
@@ -481,3 +483,13 @@ Review performed on `main` after PR #6. No benchmark data exists; no results or 
 #### Status
 
 Review complete (PR #7); **awaiting user approval before any pilot block**.
+
+### 4.8 Visual assets (architecture and measurement timeline)
+
+Added in PR #8, after the P2.6 review:
+
+- `assets/architecture.svg`: testbed topology following `bench.settings.PLACEMENT_PLAN` — `cp-1` (Prometheus, node_exporter DaemonSet), `worker-1` (`web-w1`, per-window `fortio-client`, `probe-generator`), `worker-2` (`web-w2`, tenant-b/c `web`/`test-client`), Cilium in every node box, and exactly one observation-only runtime tool. Arrows distinguish HTTP load (solid), runtime exec events (dashed), and metrics scrape (dash-dot).
+- `assets/measurement-window.svg`: animated timeline of one run (CSS keyframes only, no scripts) — warm-up/measurement for window 1, quiescence, warm-up/measurement for window 2 — with an animated playhead and recording dots. Durations are the candidate values from `experiments/matrix.yaml`; `prefers-reduced-motion` disables the motion.
+- README: new "Testbed architecture" subsection, the timeline next to the protocol steps, and `assets/` in the repository layout.
+- `tests/test_scripts_manifests.py`: the SVG assets are well-formed XML with `<title>`/`<desc>`, LF endings, no external references or scripts; the architecture diagram contains every `PLACEMENT_PLAN` app; the timeline contains the matrix window durations and the animation hooks.
+- Full suite: **378 offline tests pass**.

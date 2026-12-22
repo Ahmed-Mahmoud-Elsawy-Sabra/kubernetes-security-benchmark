@@ -41,6 +41,7 @@ MANIFESTS = REPO_ROOT / "manifests"
 RUNTIME = REPO_ROOT / "runtime"
 MONITORING = REPO_ROOT / "monitoring"
 DATA_TEMPLATES = REPO_ROOT / "data" / "templates"
+ASSETS = REPO_ROOT / "assets"
 
 # Pinned monitoring images (must match .env.example, scripts/lib.sh and the
 # monitoring manifests).
@@ -1138,6 +1139,50 @@ class ScriptsAndManifestsTest(unittest.TestCase):
         self.assertIn("PR #4", plan)
         self.assertIn("### 4.4 P2.3 implementation record", plan)
         self.assertIn("| **P2.3** |", plan)
+
+    # -- visual assets ----------------------------------------------------
+    def test_svg_assets_are_well_formed_synced_and_animated(self) -> None:
+        import xml.etree.ElementTree as element_tree
+
+        assets = sorted(ASSETS.glob("*.svg"))
+        self.assertEqual(
+            {path.name for path in assets}, {"architecture.svg", "measurement-window.svg"}
+        )
+        for path in assets:
+            with self.subTest(path=path.name):
+                raw = path.read_bytes()
+                self.assertNotIn(b"\r", raw, f"CRLF found in {path}")
+                text = raw.decode("utf-8")
+                root = element_tree.fromstring(text)
+                self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+                self.assertIsNotNone(root.get("viewBox"))
+                self.assertIn("<title", text)
+                self.assertIn("<desc", text)
+                self.assertNotIn("href=", text)
+                self.assertNotIn("<script", text)
+                self.assertNotIn("<foreignObject", text)
+                self.assertNotIn("@import", text)
+
+        architecture = (ASSETS / "architecture.svg").read_text(encoding="utf-8")
+        for placement in settings.PLACEMENT_PLAN:
+            self.assertIn(placement.app, architecture)
+        for token in ("fortio-client", "Cilium agent", "Prometheus"):
+            self.assertIn(token, architecture)
+
+        timeline = (ASSETS / "measurement-window.svg").read_text(encoding="utf-8")
+        windows = settings.resolve_windows(self.design)
+        for seconds in (
+            windows.warmup_seconds,
+            windows.measurement_seconds,
+            windows.quiescence_seconds,
+        ):
+            self.assertIn(f"{seconds:g} s", timeline)
+        self.assertIn('class="playhead"', timeline)
+        self.assertIn("@keyframes sweep", timeline)
+
+        readme = _read(REPO_ROOT / "README.md")
+        for name in ("assets/architecture.svg", "assets/measurement-window.svg"):
+            self.assertIn(name, readme)
 
     # -- parser constant sync ---------------------------------------------
     def test_detection_constants_and_nonce_schema(self) -> None:

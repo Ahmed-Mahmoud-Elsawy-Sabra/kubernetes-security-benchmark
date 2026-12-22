@@ -68,6 +68,12 @@ Testable hypotheses (H1–H4, plus an exploratory mechanism hypothesis H5) and t
 - **Two topology windows per run, executed sequentially (never concurrently):** `inter` (client on worker-1 → `web-w2` on worker-2; **primary**) and `intra` (client on worker-1 → `web-w1` on worker-1; secondary), each warm-up + measurement at its own baseline-calibrated offered load (`QPS_inter`, `QPS_intra`), separated by a quiescence period. Window order is counterbalanced at block level.
 - **Kernel, container runtime, Kubernetes version, and hardware** are identical across conditions and recorded per run.
 
+### Testbed architecture
+
+![Testbed architecture: cp-1 runs Prometheus, worker-1 runs web-w1, the per-window Fortio client and the probe generator, worker-2 runs web-w2 and the tenant-b/c probe workloads, Cilium runs in every case, and exactly one observation-only runtime tool is installed](assets/architecture.svg)
+
+The diagram follows the placement constants in `bench/settings.py` (`PLACEMENT_PLAN`): `web-w1`, `probe-generator` and the per-window Fortio Job on `worker-1`; `web-w2` and the tenant-b/c probe workloads on `worker-2`; Prometheus on `cp-1`. Cilium runs in every case, and exactly one runtime tool (Falco or Tetragon, observation only) is installed per case.
+
 ## Primary estimand: performance interaction
 
 Let $Y_{c,b}$ be the run-level primary outcome — **inter-node HTTP p95 latency (ms)** at `QPS_inter` — for case $c$ in block $b$. A secondary topology outcome $Y^{\text{intra}}_{c,b}$ is defined identically for the intra-node window at `QPS_intra`. Cases are referenced only by their descriptive IDs.
@@ -125,6 +131,10 @@ Each measurement window stores its raw query map in `metrics.json` (including th
 
 The detailed protocol is in [`docs/experimental-protocol.md`](docs/experimental-protocol.md); the research design is in [`docs/research-design.md`](docs/research-design.md).
 
+![Measurement timeline of one run: warm-up and measurement for window 1, quiescence, warm-up and measurement for window 2, with G4/G5 evaluated in each window (animated playhead; durations are candidates and not to scale)](assets/measurement-window.svg)
+
+The animated timeline shows one run's window sequence (the SVG animates in a browser; `prefers-reduced-motion` disables the motion). Durations are the candidate values in `experiments/matrix.yaml`.
+
 ### Validity gates (summary)
 
 A run is **invalid** (not an outlier) if any gate G1–G6 fails; every invalid run is stored with its failed gate and reason and retried per the retry policy. The authoritative gate table is in [`docs/experimental-protocol.md`](docs/experimental-protocol.md) §10.
@@ -153,6 +163,7 @@ kubernetes-security-benchmark/
 │
 ├── README.md                          # this file
 ├── LICENSE
+├── assets/                            # architecture and measurement-timeline diagrams (SVG)
 ├── .env.example                       # pinned tool versions
 ├── docs/
 │   ├── research-design.md             # research design (what and why)
