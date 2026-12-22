@@ -28,6 +28,7 @@ Where this document and those five disagree, the five win and this document is w
 | 2026-12-21 | PR #3: Phase 2.2 — experiment settings/manifest resolution, validity gates G1–G6, Prometheus client/queries, per-run state machine with archival/retry/resume, Kubernetes `ClusterBackend`, wired CLI execution subcommands, CLI execution tests (271 offline tests pass) | PR #3 |
 | 2026-12-21 | PR #4: Phase 2.3 — Cilium-only setup scripts, tenant/probe-generator/Fortio manifests, matched-scope Falco values and observation-only Tetragon policy, case reconciliation (`configure-case.sh`), G2 probes, runtime log capture, extended snapshot collector, data templates, legacy deletions, offline script/manifest/generator tests | PR #4 |
 | 2026-12-22 | PR #5: Phase 2.4 — Prometheus/node_exporter monitoring stack and installer, supporting stability PromQL, per-window raw `metrics.json` with supporting metrics and event-rate alignment, offline export to `windows.csv`/`events.csv`/`detections.jsonl` (`bench/export.py`, CLI `export`), export and monitoring tests, docs update | PR #5 |
+| 2026-12-22 | PR #6: Phase 2.5 — QPS calibration ladder (`calibrate-qps`), Falco/Tetragon parity session (`parity-test`), shared per-window collection helper, session layout/JSONL helpers, sweep runner review, calibration/parity tests, docs update | PR #6 |
 
 ### 1.2 State of each part of the repository
 
@@ -43,6 +44,7 @@ Where this document and those five disagree, the five win and this document is w
 | `docs/related-work.md`, `docs/threats-to-validity.md`, `docs/deviations.md` | No | Planned; not Phase 2 blockers |
 | Orchestrator core + cluster adapters (`bench/`, `tests/`, `scripts/run-experiment.sh`, `analysis/analyze.py`, `analysis/detection_parser.py`) | Yes (PR #2, PR #3) | P2.1 + P2.2 done: offline commands (`validate`, `plan-block`, `status`, `analyze`) and execution subcommands wired through the runner/cluster backend; live cluster path not yet exercised |
 | Measurement pipeline and export (`bench/runner.py`, `bench/cluster.py`, `bench/prometheus.py`, `bench/export.py`, `bench/cli.py`) | Yes (PR #5) | P2.4 implemented: per-window raw `metrics.json` (window + supporting stability queries), generator/event export rules, offline `export` command; live cluster path not yet exercised |
+| Calibration/parity tooling (`bench/calibration.py`, `bench/parity.py`, CLI `calibrate-qps`/`parity-test`) | Yes (PR #6) | P2.5 implemented: QPS ladder + replicate CV on `base` per topology, 100-probe parity session with strict attribution; live cluster path not yet exercised |
 | Manifests, scripts, runtime config, generator program, data templates | Yes (PR #4) | P2.3 implemented with offline tests; live testbed validation of reconciliation/probes/snapshot still pending (no live cluster available) |
 | Monitoring stack (`monitoring/`, `scripts/install-monitoring.sh`) | Yes (PR #5) | P2.4 implemented: Prometheus `v3.5.0` on `cp-1`, node_exporter `v1.9.1` DaemonSet, cAdvisor scrape; live rollout validation pending (no live cluster available) |
 | Pilot data / confirmatory data / results / paper | No | Not started; must not exist before their phases |
@@ -225,7 +227,7 @@ All deleted files remain available at tag `v0.1.0-scaffold`
 | **P2.2** | Cluster adapters and per-run state machine (`run-block`, retries, `run.json`/`block.json`, gates G1–G6 wiring) | Dry-run state machine tests pass; gate evaluation covered by unit tests; execution path requires a live cluster (not yet exercised) | **Done** (PR #3; 271 offline tests pass incl. 166 tests across `test_settings`/`test_gates`/`test_prometheus`/`test_runner`/`test_cluster` and 23 new CLI execution tests; live cluster path deferred to P2.3/P2.4) |
 | **P2.3** | Environment and workload validation: Cilium-only setup, manifests, `configure-case.sh`, new workloads, runtime matched-scope config, G1/G2/G6/G3 probes | On a live testbed: `base` and `np` reconcile; all six cases pass G1/G2/G6; runtime cases pass G3 | **Implemented** (PR #4; offline tests pass; live-testbed validation pending — no live cluster available) |
 | **P2.4** | Measurement pipeline: Fortio windows, generator, Prometheus queries, snapshot collector, collection and parsing into `data/raw`; monitoring stack; offline export to `data/processed` | On a live testbed: one full run of each case produces complete raw artifacts and valid `run.json` | **Implemented** (PR #5; offline tests pass; raw `metrics.json` + supporting stability queries + `bench/export.py` export included; live-testbed validation pending — no live cluster available) |
-| **P2.5** | Calibration/parity tooling: QPS ladder (`calibrate-qps`), parity test (`parity-test`), sweep runner | Ladder and parity commands run end-to-end on `base`/runtime cases; parity yields exactly one attributed record per probe | Planned |
+| **P2.5** | Calibration/parity tooling: QPS ladder (`calibrate-qps`), parity test (`parity-test`), sweep runner | Ladder and parity commands run end-to-end on `base`/runtime cases; parity yields exactly one attributed record per probe | **Implemented** (PR #6; offline tests pass; sweep runner reviewed and already covered since P2.2; live-testbed validation pending — no live cluster available) |
 | **P2.6** | Pre-pilot review: reproducibility check, schema validation, documentation updates | User approval before any pilot block | Planned |
 
 ### 4.1 Acceptance criteria before moving to the pilot
@@ -254,6 +256,7 @@ All deleted files remain available at tag `v0.1.0-scaffold`
 - Monitoring stack pins and topology: `prom/prometheus:v3.5.0` on `cp-1` (host network, 1 s scrape interval, 900 ms timeout, 15 d retention) and `prom/node-exporter:v1.9.1` DaemonSet; kubelet cAdvisor scrape path `/metrics/cadvisor` with node-role and node-name relabeling; exporter/operator pods excluded from agent-usage queries.
 - Exact PromQL for the window and supporting queries: the 10 window keys and the 8 supporting stability keys (node CPU steal on `worker-1`/`worker-2`, Prometheus and node_exporter CPU/memory, control-plane CPU/memory). Supporting metrics are stability diagnostics only and are never attributed to Falco or Tetragon.
 - Raw-to-processed export mapping: raw directory discovery and order, `windows.csv` (exact protocol §12.2 35-column header), `events.csv` (14 columns), `detections.jsonl` (9 fields), Fortio field extraction, generator emission parsing, detection matching/nonce/latency rules, and failure-on-corrupt-raw-input behavior.
+- Calibration inputs and parity session constants: the explicit QPS ladder levels and `C_inter`/`C_intra` per topology passed to `calibrate-qps`, plus the 100-probe / 1 s parity session (`PARITY_PROBE_COUNT`, `PARITY_INTERVAL_S`).
 
 ### 4.3 P2.2 implementation record (candidate constants and contracts)
 
@@ -305,7 +308,7 @@ are **candidates** frozen in preregistration v1.
 - `run-confirmatory`: even `--blocks N >= 2`, frozen manifest required; hidden `--window-order` option exists only to produce an explicit usage error.
 - `run-sweep-block`: accepts only inter-node load flags (`--qps-inter`, `--c-inter`, `--r-ref`) and a seed; sweep window duration `T(r) = max(measurement_seconds, ceil(sweep_min_events / r))`.
 - Output is JSON `{"command","kind","data_root","status","preflight","blocks"}`; exit `0` only when every invoked block completed, and the batch stops after the first non-completed block. `RunnerError`/`BackendError`/`OSError` during the block loop → exit `1`; `BackendUnavailable` from the backend factory or `preflight()` → message on stderr ("no experiment was executed"), exit `3`, no data directory created; other `BackendError`/`OSError` from the factory or `preflight()` → exit `1`. `backend.close()` runs in `finally`.
-- `calibrate-qps` and `parity-test` remain P2.5 stubs (exit `3`, message mentions P2.5 and "no experiment was executed"); `parity-test --case` rejects non-runtime cases with exit `2`.
+- `calibrate-qps --topology inter|intra --connections C --ladder ...` and `parity-test --case <runtime case>` execute the P2.5 sessions (§4.6); they print a JSON summary (`command`, `kind`, `data_root`, `status`, `preflight`, `session_id`, `session_dir`, `report`, `passed`, plus `topology`/`case_id`), exit `0` only on a passing session and `1` on a failed session. `parity-test` without a runtime case exits `2`.
 
 ### 4.4 P2.3 implementation record (candidate manifests, scripts, generator)
 
@@ -358,7 +361,7 @@ Replaced by `data/templates/experiment-metadata-template.csv` and `data/template
 
 - `tests/test_scripts_manifests.py` (24 tests): `bash -n` for every script when bash is available, LF line endings, YAML parsing, matrix-to-shell case factors, G2 probe/DNS matrix sync with `bench.gates`, workload placement/service/image/name sync with `bench.settings`, Fortio template sync with `bench.cluster`, Falco/Tetragon observation-only safety and scope, script CLI contracts, env/gitignore/templates, README and this document.
 - `tests/test_probe_generator.py` (7 tests): ephemeral server on port 0 with the current interpreter and a temporary log dir; `/healthz`, `/status`, 404, stream start/immediate state/busy 409/stop/ordered JSONL/nonces/fields, invalid payload 400s, validity completion and log fields, validity stop midway, `/stop` normalization, env configuration validation.
-- Full suite: **302 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of `configure-case.sh`, G2 probes, snapshot collection, runtime log capture and the full window pipeline remains for P2.4/P2.5 on a live testbed. `calibrate-qps` and `parity-test` are still P2.5 stubs.
+- Full suite: **302 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of `configure-case.sh`, G2 probes, snapshot collection, runtime log capture and the full window pipeline remains for P2.4/P2.5 on a live testbed. `calibrate-qps` and `parity-test` were still P2.5 stubs at that point (implemented in §4.6).
 
 ### 4.5 P2.4 implementation record (monitoring stack, raw metrics, offline export)
 
@@ -401,4 +404,43 @@ not yet exercised.
 - `tests/test_export.py` (17 tests): schema vs `windows-template.csv`, full fixture with blocks, sweep, archived attempts, pending windows, in-progress/failed runs and orphan blocks, runtime Falco/Tetragon matching, missing/vs corrupt raw files, determinism/idempotency/read-only behavior, empty raw tree, and end-to-end Runner + FakeBackend export.
 - `tests/test_cli.py` adds 4 offline export CLI tests (default processed path, custom relative output, corrupt `run.json` and invalid window JSON exit 1).
 - `tests/test_prometheus.py`, `tests/test_cluster.py`, and `tests/test_runner.py` cover the supporting query map, the 31-query window sequence, raw `metrics.json` fields, and event-rate alignment; `tests/test_scripts_manifests.py` (27 tests) adds monitoring manifest/pin, installer contract, LF, and documentation checks.
-- Full suite: **331 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of monitoring rollout/scraping and the full window pipeline remains for a live testbed; `calibrate-qps` and `parity-test` are still P2.5 stubs.
+- Full suite: **331 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of monitoring rollout/scraping and the full window pipeline remains for a live testbed; `calibrate-qps` and `parity-test` were still P2.5 stubs at that point (implemented in §4.6).
+
+### 4.6 P2.5 implementation record (calibration, parity, sweep review)
+
+Implemented in PR #6: `bench/calibration.py` (QPS ladder session),
+`bench/parity.py` (tagged-probe parity session), the shared per-window
+collection helper `bench.runner.collect_window_artifacts`, public
+`bench.settings.resolve_windows`/`resolve_thresholds`, session directory
+helpers and `write_jsonl` in `bench/layout.py`, and the CLI wiring for
+`calibrate-qps`/`parity-test`. The RQ4 sweep runner already existed from P2.2
+(`plan_sweep_block`, `Runner.run_sweep_block`, `WindowSpec.phase="sweep"`,
+`sweep_measurement_seconds`) and was reviewed again without changes. All values
+below are **candidates** frozen in pre-registration v1.
+
+#### Calibration session (`calibrate-qps --topology inter|intra --connections C --ladder ...`)
+
+- Input: `--ladder` is an explicit comma-separated list of at least 8 positive, finite, strictly increasing QPS levels; `--connections` is a positive integer. The calibrated case is `qps_calibration.calibrated_case` (`base`), validated as the baseline (runtime none, NetworkPolicy off).
+- Matrix values: factor `0.60`, HTTP error rate strictly `< 1%`, saturation-knee p95 ratio `<= 1.25`, replicate windows `3`, replicate p95 CV `<= 5%`, rounding to `10` RPS, worker-1 CPU `<= 80%`, Fortio CPU `<= 60%` of its limit with `0` throttled periods.
+- Per level: one calibration window (warm-up 60 s + measurement 120 s, `phase="calibration"`, `window_id` = topology, generator at `R_ref = 10 exec/s`, `block_id` = session ID, unique `run_id = <session>-level-NN`). A level passes only when G4/G5 pass and every criterion passes; criteria are embedded in `window.json` and a failed criterion adds `"criteria"` to `failed_gates`.
+- `QPS_max` is the highest level of the contiguous passing prefix; `wait_quiescence` runs between windows and a non-stabilized result fails the session. `QPS_max` is repeated 3 times; the replicate p95 CV uses the sample standard deviation (`ddof=1`) over the mean.
+- `QPS = round_half_up(0.60 x QPS_max, 10)` (decimal half-up) and must be positive.
+- Artifacts: `data/raw/calibration/cal-<topology>-<UTC stamp>/` (lowercase `YYYYMMDDTHHMMSSZ`, `-02` collision suffix) with `snapshot/cluster-state.json`, `ladder/level-NN/{window.json,metrics.json,fortio.json,generator.jsonl}`, `replicates/replicate-NN/...`, `calibration.json`, and `manifest-fragment.json` only on pass. The fragment contains `matrix_id`, `loads: {"QPS_<topology>": ..., "C_<topology>": ...}` and calibration metadata; the tool never edits the matrix or the manifest.
+
+#### Parity session (`parity-test --case <runtime case>`)
+
+- `--case` is required and must be one of the runtime cases; an omitted or non-runtime case exits `2` with a message mentioning "runtime case".
+- Flow: reconcile case -> snapshot + G1/G2/G6 -> 100 validity probes at 1/s with no HTTP load -> archive `validity/validity.json`, `validity/generator.jsonl`, `validity/tool-events.jsonl` -> post state + G1/G6 -> `parity.json`.
+- Strict evaluator: the tool must match the case runtime; the tool must be healthy with no errors; exactly 100 emitted records with 1-based seqs `1..100`, nonces `valid-<run_id>-<seq>`, emitted status and `emit_before_ns`; every expected nonce appears in exactly one in-scope tool record; no missing, duplicate, misattributed or unexpected `valid-<run_id>-` nonces; tool JSON is parsed with `bench.gates._parse_tool_events` and any parse error fails. Matching latencies are summarized (min/mean/p50/p95/max).
+- Artifacts: `data/raw/parity/parity-<case>-<UTC stamp>/` with the before/after snapshot, validity archives, and `parity.json` (gates, artifact references, evaluation, status).
+
+#### CLI behavior
+
+- `calibrate-qps`/`parity-test` output: JSON `{"command","kind","data_root","status","preflight","session_id","session_dir","report","passed"}` plus `topology`/`case_id`; exit `0` only on a passing session, `1` on a failed session, `2` on usage/configuration errors, and `3` when the cluster or a runtime service is unavailable (no data directory created). Gate/parity failures print no stderr; the backend is closed in `finally`.
+
+#### Offline verification
+
+- `tests/test_calibration.py` (18 tests): ladder parsing, matrix defaults, baseline-case validation, half-up rounding, strict/inclusive criteria boundaries, knee rule, passing session artifacts, first failing level, pre-gate failure, backend error, quiescence failure, replicate CV failure, worker CPU criterion, session directory collisions, and JSONL writing.
+- `tests/test_parity.py` (19 tests): runtime-case validation, session directory collisions, full attribution, Tetragon case, missing tool record/emission, 0-based seqs, duplicates, misattribution, unexpected nonces, parse errors, rejected emissions, tool health/identity, non-runtime case, passing session archive, pre-gate failure, mismatch, and backend error.
+- `tests/test_cli.py` adds 9 calibration/parity CLI tests (session success, gate failure, backend error, preflight exit codes, argument validation, runtime-case requirement, parity mismatch) replacing the two P2.5 stub tests; the `tests/test_runner.py` validity fixture now numbers probes from 1 like the real generator.
+- Full suite: **376 offline tests pass** (`python -m unittest discover -s tests`). Live cluster validation of calibration and parity sessions remains for a live testbed.

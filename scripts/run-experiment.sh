@@ -14,8 +14,9 @@
 # commands require the frozen pre-registration marker in
 # data/metadata/experiment-manifest.json.
 #
-# calibrate-qps and parity-test are recognised but remain P2.5 stubs: they exit
-# with code 3 without executing anything.
+# calibrate-qps (QPS ladder on the calibrated case) and parity-test (tagged
+# validity probes on a runtime case) are single-case Phase 2.5 sessions; they
+# also need the cluster and write under data/raw/calibration and data/raw/parity.
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

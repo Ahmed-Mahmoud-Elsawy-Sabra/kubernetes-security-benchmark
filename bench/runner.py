@@ -49,10 +49,10 @@ from .gates import (
     evaluate_g6,
     placement_records,
 )
-from .layout import block_dir, read_json, write_json
+from .layout import block_dir, read_json, write_json, write_jsonl
 from .matrix import Design
 from .prometheus import build_supporting_metric_queries, build_window_metric_queries
-from .settings import RETRY_BACKOFF_SECONDS, ExperimentSettings
+from .settings import RETRY_BACKOFF_SECONDS, ExperimentSettings, Thresholds
 
 RUN_IN_PROGRESS = "in_progress"
 RUN_VALID = "valid"
@@ -97,10 +97,18 @@ class WindowSpec:
     warmup_seconds: float
     measurement_seconds: float
     order_in_run: int
-    phase: str = "main"  # "main" | "sweep"
+    phase: str = "main"  # "main" | "sweep" | "calibration"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+# Canonical window id -> (topology name, HTTP target). Shared by the runner
+# and the calibration session so both address the same workloads.
+TOPOLOGY_WINDOWS: dict[str, tuple[str, str]] = {
+    "inter": ("inter-node", "http://web-w2.tenant-a.svc.cluster.local/"),
+    "intra": ("intra-node", "http://web-w1.tenant-a.svc.cluster.local/"),
+}
 
 
 class Backend(ABC):
@@ -150,14 +158,240 @@ class Backend(ABC):
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
-def _write_jsonl(path: Path, records: Sequence[Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as handle:
-        for record in records:
-            if isinstance(record, str):
-                handle.write(record.rstrip("\n") + "\n")
-            else:
-                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+def _evaluate_extra_criteria(
+    extra_criteria: Any, context: Mapping[str, Any]
+) -> dict[str, dict[str, Any]]:
+    """Normalize caller-supplied calibration criteria to ``{name: details}``.
+
+    ``extra_criteria`` is either a callable receiving the window context and
+    returning a mapping, or a mapping of criterion name -> callable (or a
+    literal details mapping / bool). Missing ``passed`` defaults to ``False``
+    so incomplete criteria fail closed.
+    """
+    if callable(extra_criteria):
+        produced = extra_criteria(context)
+    else:
+        produced = {
+            name: criterion(context) if callable(criterion) else criterion
+            for name, criterion in extra_criteria.items()
+        }
+    if not isinstance(produced, Mapping):
+        raise RunnerError("extra_criteria must evaluate to a mapping")
+    normalized: dict[str, dict[str, Any]] = {}
+    for name, entry in produced.items():
+        details = dict(entry) if isinstance(entry, Mapping) else {"passed": bool(entry)}
+        details.setdefault("passed", False)
+        normalized[str(name)] = details
+    return normalized
+
+
+def collect_window_artifacts(
+    spec: WindowSpec,
+    evidence: Mapping[str, Any],
+    window_path: Path,
+    case: Any,
+    *,
+    thresholds: Thresholds,
+    min_events: int | None = None,
+    attempt: int | None = None,
+    extra_criteria: Any | None = None,
+) -> dict[str, Any]:
+    """Persist one window's raw artifacts and evaluate G4/G5 (plus optional criteria).
+
+    Shared by :class:`Runner` (main and sweep windows) and the calibration
+    session. ``extra_criteria`` is only used by calibration: it is evaluated
+    against the window context and embedded in ``window.json``; a failed
+    criterion adds ``"criteria"`` to ``failed_gates`` so the window status is
+    ``invalid``. Main and sweep windows pass no extra criteria, so their
+    documents are unchanged.
+    """
+    window_path = Path(window_path)
+    started_at_ns = int(evidence.get("started_at_ns") or 0)
+    ended_at_ns = int(evidence.get("ended_at_ns") or 0)
+    fortio_document = evidence.get("fortio_document")
+    fortio_summary: dict[str, Any] | None = None
+    fortio_error = evidence.get("fortio_error")
+    if isinstance(fortio_document, Mapping):
+        write_json(window_path / "fortio.json", fortio_document)
+        try:
+            fortio_summary = parse_fortio(fortio_document).to_dict()
+        except (FortioParseError, ValueError) as exc:
+            fortio_error = str(exc)
+
+    generator_records = [dict(item) for item in evidence.get("generator_records") or []]
+    write_jsonl(window_path / "generator.jsonl", generator_records)
+    tool_events = list(evidence.get("tool_events") or [])
+    if case.runtime != "none":
+        write_jsonl(window_path / "tool-events.jsonl", tool_events)
+
+    detection_summary: dict[str, Any] | None = None
+    if case.runtime != "none":
+        emissions = []
+        for item in generator_records:
+            try:
+                emissions.append(parse_emission_line(json.dumps(item)))
+            except (ParseError, json.JSONDecodeError, KeyError, TypeError):
+                continue
+        tool_records = []
+        for line in tool_events:
+            text = line if isinstance(line, str) else json.dumps(line)
+            try:
+                parsed = (
+                    parse_falco_line(text)
+                    if case.runtime == "falco"
+                    else parse_tetragon_line(text)
+                )
+            except (ParseError, ValueError, TypeError):
+                continue
+            if parsed is not None:
+                tool_records.append(parsed)
+        detection_summary = summarize_window_detections(
+            emissions,
+            tool_records,
+            window_id=spec.window_id,
+            window_start_ns=started_at_ns,
+            window_end_ns=ended_at_ns,
+        ).to_dict()
+        write_json(window_path / "detections.json", detection_summary)
+
+    g4 = evaluate_g4(
+        evidence.get("chrony") or {},
+        threshold_ms=thresholds.chrony_offset_max_ms,
+    )
+    g5 = evaluate_g5(
+        window_id=spec.window_id,
+        qps_target=spec.qps_target,
+        event_rate_target=spec.event_rate_target,
+        measurement_seconds=spec.measurement_seconds,
+        fortio=fortio_summary,
+        generator_records=generator_records,
+        headroom=evidence.get("headroom"),
+        thresholds=thresholds,
+        min_events=min_events,
+    )
+    failed_gates = [gate.gate for gate in (g4, g5) if not gate.passed]
+    failure_reasons = [
+        f"{gate.gate}: {reason}" for gate in (g4, g5) for reason in gate.reasons
+    ]
+    if fortio_error:
+        failure_reasons.append(f"Fortio: {fortio_error}")
+
+    emitted = [
+        item
+        for item in generator_records
+        if str(item.get("status", "emitted")) == "emitted"
+        and str(item.get("nonce", "")).startswith("evt-")
+    ]
+
+    criteria_doc: dict[str, Any] | None = None
+    if extra_criteria is not None:
+        context: dict[str, Any] = {
+            "fortio": fortio_summary,
+            "fortio_error": fortio_error,
+            "headroom": evidence.get("headroom"),
+            "metrics": evidence.get("metrics") or {},
+            "supporting_metrics": evidence.get("supporting_metrics") or {},
+            "events_emitted": len(emitted),
+            "rate": spec.event_rate_target,
+            "gates": {"G4": g4.to_dict(), "G5": g5.to_dict()},
+            "status": RUN_VALID if not failed_gates else RUN_INVALID,
+        }
+        criteria_doc = _evaluate_extra_criteria(extra_criteria, context)
+        for name, details in criteria_doc.items():
+            if details.get("passed"):
+                continue
+            if "criteria" not in failed_gates:
+                failed_gates.append("criteria")
+            failure_reasons.append(f"criteria: {name} did not pass")
+
+    window_doc = {
+        "run_id": spec.run_id,
+        "block_id": spec.block_id,
+        "case_id": spec.case_id,
+        "window_id": spec.window_id,
+        "topology": spec.topology,
+        "phase": spec.phase,
+        "order_in_run": spec.order_in_run,
+        "attempt": attempt,
+        "target_url": spec.target_url,
+        "qps_target": spec.qps_target,
+        "connections": spec.connections,
+        "event_rate_target": spec.event_rate_target,
+        "warmup_seconds": spec.warmup_seconds,
+        "measurement_seconds": spec.measurement_seconds,
+        "started_at_ns": started_at_ns,
+        "ended_at_ns": ended_at_ns,
+        "warmup": evidence.get("warmup"),
+        "fortio": fortio_summary,
+        "fortio_error": fortio_error,
+        "fortio_pod": evidence.get("fortio_pod"),
+        "detection": detection_summary,
+        "chrony": evidence.get("chrony"),
+        "headroom": evidence.get("headroom"),
+        "metrics": evidence.get("metrics") or {},
+        "supporting_metrics": evidence.get("supporting_metrics") or {},
+        "gates": {"G4": g4.to_dict(), "G5": g5.to_dict()},
+        "status": RUN_VALID if not failed_gates else RUN_INVALID,
+        "failed_gates": failed_gates,
+        "failure_reasons": failure_reasons,
+    }
+    if criteria_doc is not None:
+        window_doc["criteria"] = criteria_doc
+    metrics_doc = {
+        "run_id": spec.run_id,
+        "block_id": spec.block_id,
+        "case_id": spec.case_id,
+        "window_id": spec.window_id,
+        "topology": spec.topology,
+        "phase": spec.phase,
+        "attempt": attempt,
+        "measurement_seconds": spec.measurement_seconds,
+        "started_at_ns": started_at_ns,
+        "ended_at_ns": ended_at_ns,
+        "metrics_at_epoch": evidence.get("metrics_at_epoch"),
+        "queries": build_window_metric_queries(spec.measurement_seconds),
+        "metrics": dict(evidence.get("metrics") or {}),
+        "supporting_queries": build_supporting_metric_queries(spec.measurement_seconds),
+        "supporting_metrics": dict(evidence.get("supporting_metrics") or {}),
+        "headroom": evidence.get("headroom"),
+    }
+    write_json(window_path / "metrics.json", metrics_doc)
+    write_json(window_path / "window.json", window_doc)
+
+    summary = {
+        "status": window_doc["status"],
+        "order_in_run": spec.order_in_run,
+        "started_at_ns": started_at_ns,
+        "ended_at_ns": ended_at_ns,
+        "qps_target": spec.qps_target,
+        "qps_achieved": None if fortio_summary is None else fortio_summary.get("actual_qps"),
+        "http_error_pct": None if fortio_summary is None else fortio_summary.get("error_pct"),
+        "latency_p50_ms": None if fortio_summary is None else fortio_summary.get("p50_ms"),
+        "latency_p95_ms": None if fortio_summary is None else fortio_summary.get("p95_ms"),
+        "latency_p99_ms": None if fortio_summary is None else fortio_summary.get("p99_ms"),
+        "http_ok_requests": None if fortio_summary is None else fortio_summary.get("ok_requests"),
+        "events_emitted": len(emitted),
+        "event_rate_achieved": (
+            None
+            if spec.measurement_seconds <= 0
+            else len(emitted) / spec.measurement_seconds
+        ),
+        "events_matched": None if detection_summary is None else detection_summary.get("matched_unique"),
+        "event_loss_pct": None if detection_summary is None else detection_summary.get("loss_pct"),
+        "detection_latency_p50_ms": (
+            None if detection_summary is None else detection_summary.get("latency_p50_ms")
+        ),
+        "detection_latency_p95_ms": (
+            None if detection_summary is None else detection_summary.get("latency_p95_ms")
+        ),
+        "fp_count": None if detection_summary is None else detection_summary.get("fp_count"),
+        "failed_gates": failed_gates,
+        "failure_reasons": failure_reasons,
+        "gates": window_doc["gates"],
+    }
+    if criteria_doc is not None:
+        summary["criteria"] = criteria_doc
+    return summary
 
 
 class Runner:
@@ -850,18 +1084,15 @@ class Runner:
         order_in_run: int,
     ) -> WindowSpec:
         sweep = block_plan.get("kind") == "sweep"
+        if window_id not in TOPOLOGY_WINDOWS:
+            raise RunnerError(f"unknown window_id: {window_id!r}")
+        topology, target = TOPOLOGY_WINDOWS[window_id]
         if window_id == "inter":
-            topology = "inter-node"
-            target = "http://web-w2.tenant-a.svc.cluster.local/"
             qps = self.settings.loads.qps_inter
             connections = self.settings.loads.connections_inter
-        elif window_id == "intra":
-            topology = "intra-node"
-            target = "http://web-w1.tenant-a.svc.cluster.local/"
+        else:
             qps = self.settings.loads.qps_intra
             connections = self.settings.loads.connections_intra
-        else:
-            raise RunnerError(f"unknown window_id: {window_id!r}")
 
         if sweep:
             rate = planned.get("rate_exec_per_s")
@@ -901,164 +1132,14 @@ class Runner:
         window_path: Path,
         case: Any,
     ) -> dict[str, Any]:
-        started_at_ns = int(evidence.get("started_at_ns") or 0)
-        ended_at_ns = int(evidence.get("ended_at_ns") or 0)
-        fortio_document = evidence.get("fortio_document")
-        fortio_summary: dict[str, Any] | None = None
-        fortio_error = evidence.get("fortio_error")
-        if isinstance(fortio_document, Mapping):
-            write_json(window_path / "fortio.json", fortio_document)
-            try:
-                fortio_summary = parse_fortio(fortio_document).to_dict()
-            except (FortioParseError, ValueError) as exc:
-                fortio_error = str(exc)
-
-        generator_records = [dict(item) for item in evidence.get("generator_records") or []]
-        _write_jsonl(window_path / "generator.jsonl", generator_records)
-        tool_events = list(evidence.get("tool_events") or [])
-        if case.runtime != "none":
-            _write_jsonl(window_path / "tool-events.jsonl", tool_events)
-
-        detection_summary: dict[str, Any] | None = None
-        if case.runtime != "none":
-            emissions = []
-            for item in generator_records:
-                try:
-                    emissions.append(parse_emission_line(json.dumps(item)))
-                except (ParseError, json.JSONDecodeError, KeyError, TypeError):
-                    continue
-            tool_records = []
-            for line in tool_events:
-                text = line if isinstance(line, str) else json.dumps(line)
-                try:
-                    parsed = (
-                        parse_falco_line(text)
-                        if case.runtime == "falco"
-                        else parse_tetragon_line(text)
-                    )
-                except (ParseError, ValueError, TypeError):
-                    continue
-                if parsed is not None:
-                    tool_records.append(parsed)
-            detection_summary = summarize_window_detections(
-                emissions,
-                tool_records,
-                window_id=spec.window_id,
-                window_start_ns=started_at_ns,
-                window_end_ns=ended_at_ns,
-            ).to_dict()
-            write_json(window_path / "detections.json", detection_summary)
-
-        g4 = evaluate_g4(
-            evidence.get("chrony") or {},
-            threshold_ms=self.settings.thresholds.chrony_offset_max_ms,
-        )
-        g5 = evaluate_g5(
-            window_id=spec.window_id,
-            qps_target=spec.qps_target,
-            event_rate_target=spec.event_rate_target,
-            measurement_seconds=spec.measurement_seconds,
-            fortio=fortio_summary,
-            generator_records=generator_records,
-            headroom=evidence.get("headroom"),
+        return collect_window_artifacts(
+            spec,
+            evidence,
+            window_path,
+            case,
             thresholds=self.settings.thresholds,
             min_events=(
                 self.settings.windows.sweep_min_events if spec.phase == "sweep" else None
             ),
+            attempt=record.get("attempt"),
         )
-        failed_gates = [gate.gate for gate in (g4, g5) if not gate.passed]
-        failure_reasons = [
-            f"{gate.gate}: {reason}" for gate in (g4, g5) for reason in gate.reasons
-        ]
-        if fortio_error:
-            failure_reasons.append(f"Fortio: {fortio_error}")
-
-        emitted = [
-            item
-            for item in generator_records
-            if str(item.get("status", "emitted")) == "emitted"
-            and str(item.get("nonce", "")).startswith("evt-")
-        ]
-        window_doc = {
-            "run_id": spec.run_id,
-            "block_id": spec.block_id,
-            "case_id": spec.case_id,
-            "window_id": spec.window_id,
-            "topology": spec.topology,
-            "phase": spec.phase,
-            "order_in_run": spec.order_in_run,
-            "attempt": record.get("attempt"),
-            "target_url": spec.target_url,
-            "qps_target": spec.qps_target,
-            "connections": spec.connections,
-            "event_rate_target": spec.event_rate_target,
-            "warmup_seconds": spec.warmup_seconds,
-            "measurement_seconds": spec.measurement_seconds,
-            "started_at_ns": started_at_ns,
-            "ended_at_ns": ended_at_ns,
-            "warmup": evidence.get("warmup"),
-            "fortio": fortio_summary,
-            "fortio_error": fortio_error,
-            "fortio_pod": evidence.get("fortio_pod"),
-            "detection": detection_summary,
-            "chrony": evidence.get("chrony"),
-            "headroom": evidence.get("headroom"),
-            "metrics": evidence.get("metrics") or {},
-            "supporting_metrics": evidence.get("supporting_metrics") or {},
-            "gates": {"G4": g4.to_dict(), "G5": g5.to_dict()},
-            "status": RUN_VALID if not failed_gates else RUN_INVALID,
-            "failed_gates": failed_gates,
-            "failure_reasons": failure_reasons,
-        }
-        metrics_doc = {
-            "run_id": spec.run_id,
-            "block_id": spec.block_id,
-            "case_id": spec.case_id,
-            "window_id": spec.window_id,
-            "topology": spec.topology,
-            "phase": spec.phase,
-            "attempt": record.get("attempt"),
-            "measurement_seconds": spec.measurement_seconds,
-            "started_at_ns": started_at_ns,
-            "ended_at_ns": ended_at_ns,
-            "metrics_at_epoch": evidence.get("metrics_at_epoch"),
-            "queries": build_window_metric_queries(spec.measurement_seconds),
-            "metrics": dict(evidence.get("metrics") or {}),
-            "supporting_queries": build_supporting_metric_queries(spec.measurement_seconds),
-            "supporting_metrics": dict(evidence.get("supporting_metrics") or {}),
-            "headroom": evidence.get("headroom"),
-        }
-        write_json(window_path / "metrics.json", metrics_doc)
-        write_json(window_path / "window.json", window_doc)
-
-        return {
-            "status": window_doc["status"],
-            "order_in_run": spec.order_in_run,
-            "started_at_ns": started_at_ns,
-            "ended_at_ns": ended_at_ns,
-            "qps_target": spec.qps_target,
-            "qps_achieved": None if fortio_summary is None else fortio_summary.get("actual_qps"),
-            "http_error_pct": None if fortio_summary is None else fortio_summary.get("error_pct"),
-            "latency_p50_ms": None if fortio_summary is None else fortio_summary.get("p50_ms"),
-            "latency_p95_ms": None if fortio_summary is None else fortio_summary.get("p95_ms"),
-            "latency_p99_ms": None if fortio_summary is None else fortio_summary.get("p99_ms"),
-            "http_ok_requests": None if fortio_summary is None else fortio_summary.get("ok_requests"),
-            "events_emitted": len(emitted),
-            "event_rate_achieved": (
-                None
-                if spec.measurement_seconds <= 0
-                else len(emitted) / spec.measurement_seconds
-            ),
-            "events_matched": None if detection_summary is None else detection_summary.get("matched_unique"),
-            "event_loss_pct": None if detection_summary is None else detection_summary.get("loss_pct"),
-            "detection_latency_p50_ms": (
-                None if detection_summary is None else detection_summary.get("latency_p50_ms")
-            ),
-            "detection_latency_p95_ms": (
-                None if detection_summary is None else detection_summary.get("latency_p95_ms")
-            ),
-            "fp_count": None if detection_summary is None else detection_summary.get("fp_count"),
-            "failed_gates": failed_gates,
-            "failure_reasons": failure_reasons,
-            "gates": window_doc["gates"],
-        }

@@ -27,8 +27,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .matrix import REPO_ROOT
 
@@ -65,6 +66,61 @@ def window_dir(run_path: Path, window_id: str) -> Path:
     if window_id not in ("inter", "intra"):
         raise ValueError(f"window_id must be 'inter' or 'intra', got {window_id!r}")
     return run_path / window_id
+
+
+def _utc_stamp() -> str:
+    """UTC stamp used in session directory names (``YYYYMMDDTHHMMSSZ``, lowercase)."""
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ").lower()
+
+
+def _mint_session_dir(parent: Path, prefix: str) -> Path:
+    """Create ``parent/prefix`` or the first free ``prefix-NN`` collision suffix."""
+    parent.mkdir(parents=True, exist_ok=True)
+    for index in range(1, 1000):
+        name = prefix if index == 1 else f"{prefix}-{index:02d}"
+        candidate = parent / name
+        try:
+            candidate.mkdir(exist_ok=False)
+        except FileExistsError:
+            continue
+        return candidate
+    raise FileExistsError(f"cannot allocate a unique session directory under {parent}")
+
+
+def calibration_session_dir(root: Path, topology: str, *, stamp: str | None = None) -> Path:
+    """Create ``raw/calibration/cal-<topology>-<stamp>/`` (collision suffix ``-02``)."""
+    if topology not in ("inter", "intra"):
+        raise ValueError(f"topology must be 'inter' or 'intra', got {topology!r}")
+    stamp_text = stamp if stamp is not None else _utc_stamp()
+    return _mint_session_dir(raw_dir(root) / "calibration", f"cal-{topology}-{stamp_text}")
+
+
+def parity_session_dir(root: Path, case_id: str, *, stamp: str | None = None) -> Path:
+    """Create ``raw/parity/parity-<case>-<stamp>/`` (collision suffix ``-02``)."""
+    if not case_id:
+        raise ValueError("case_id must not be empty")
+    stamp_text = stamp if stamp is not None else _utc_stamp()
+    return _mint_session_dir(raw_dir(root) / "parity", f"parity-{case_id}-{stamp_text}")
+
+
+def write_jsonl(path: Path, records: Iterable[Any], *, overwrite: bool = False) -> Path:
+    """Write JSONL ``records`` as UTF-8 with LF endings.
+
+    String records are written verbatim (one trailing newline); mappings are
+    serialized as compact JSON. Like :func:`write_json`, an existing file is
+    refused unless ``overwrite=True`` so raw evidence stays append-only.
+    """
+    path = Path(path)
+    if path.exists() and not overwrite:
+        raise FileExistsError(f"refusing to overwrite existing file: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        for record in records:
+            if isinstance(record, str):
+                handle.write(record.rstrip("\n") + "\n")
+            else:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return path
 
 
 def write_json(path: Path, payload: Any, *, overwrite: bool = False, indent: int = 2) -> Path:

@@ -173,6 +173,7 @@ def tool_line(runtime: str, nonce: str, ts_ns: int) -> str:
 
 
 def make_validity(case: Any, run_id: str, count: int, *, missing: int = 0) -> dict[str, Any]:
+    # The real generator numbers validity probes from 1 (range(1, count + 1)).
     emitted = [
         {
             "run_id": run_id,
@@ -181,11 +182,11 @@ def make_validity(case: Any, run_id: str, count: int, *, missing: int = 0) -> di
             "status": "emitted",
             "emit_before_ns": BASE_NS + seq * 1_000_000_000,
         }
-        for seq in range(count)
+        for seq in range(1, count + 1)
     ]
     events = [
         tool_line(case.runtime, f"valid-{run_id}-{seq}", BASE_NS + seq * 1_000_000_000 + 500_000_000)
-        for seq in range(count - missing)
+        for seq in range(1, count - missing + 1)
     ]
     return {
         "tool": case.runtime,
